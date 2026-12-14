@@ -47,6 +47,7 @@ namespace zgfx
 
     protected:
         Widget() : _bounds{0, 0, 0, 0} {}
+        Screen *screen() const { return _screen; } // nullptr until added
         explicit Widget(const Rect &r) : _bounds(r) {}
         Rect _bounds;
 
@@ -185,6 +186,45 @@ namespace zgfx
 
     // ---------------------------------------------------------------------
 
+    // Busy indicator: a ring of dots with a bright "head" that steps clockwise and
+    // a tail fading to the inactive colour. It has no clock of its own: call
+    // update(millis()) every frame; it redraws only when the head moves to the next
+    // dot. stop() freezes it, start() resumes from where it stopped.
+    class LoadingSpinner : public Widget
+    {
+    public:
+        static constexpr uint8_t MIN_DOTS = 3;
+        static constexpr uint8_t MAX_DOTS = 24;
+
+        explicit LoadingSpinner(const Rect &r, uint8_t dots = 8, uint16_t periodMs = 1000);
+
+        void update(uint32_t nowMs);
+        void start();
+        void stop();
+        bool running() const { return _running; }
+
+        void setPeriod(uint16_t ms) { _period = ms ? ms : 1; } // one full turn
+        void setColors(color_t active, color_t inactive, color_t bg);
+        uint8_t dots() const { return _dots; }
+        uint8_t head() const { return _head; } // dot index, 0 = top, clockwise
+
+        void draw(Canvas &c) override;
+        bool opaque() const override { return true; }
+
+    private:
+        uint8_t _dots;
+        uint8_t _head = 0;
+        uint16_t _period;
+        bool _running = true;
+        bool _started = false;  // first update() seen since start
+        uint32_t _t0 = 0;       // time the head was at dot 0 (adjusted on restart)
+        color_t _active = rgb(0, 170, 255);
+        color_t _inactive = rgb(40, 40, 50);
+        color_t _bg = colors::Black;
+    };
+
+    // ---------------------------------------------------------------------
+
     // Owns nothing: holds pointers to widgets the application keeps alive. Widgets
     // are drawn in the order they were added (last = on top) and hit-tested in
     // reverse. Fixed capacity, no heap.
@@ -198,6 +238,9 @@ namespace zgfx
 
         bool add(Widget *w); // false if full or already added
         bool remove(Widget *w);
+
+        int16_t width() const { return _w; }
+        int16_t height() const { return _h; }
 
         void setBackground(color_t c);
         void invalidateAll() { _dirty.addAll(); }

@@ -407,6 +407,82 @@ namespace zgfx
         c.fillCircle(cx, cy, 2, colors::Yellow);
     }
 
+    // ---------------------------------------------------------- LoadingSpinner
+    LoadingSpinner::LoadingSpinner(const Rect &r, uint8_t dots, uint16_t periodMs)
+        : Widget(r), _dots((uint8_t)imax(MIN_DOTS, imin(dots, MAX_DOTS))), _period(periodMs ? periodMs : 1)
+    {
+    }
+
+    void LoadingSpinner::update(uint32_t nowMs)
+    {
+        if (!_running)
+            return;
+        if (!_started)
+        {
+            // carry on from the current head rather than jumping back to dot 0
+            _t0 = nowMs - (uint32_t)((uint64_t)_head * _period / _dots);
+            _started = true;
+        }
+        // unsigned subtraction: fine across the millis() wrap
+        const uint32_t elapsed = (nowMs - _t0) % _period;
+        const uint8_t h = (uint8_t)((uint64_t)elapsed * _dots / _period);
+        if (h != _head)
+        {
+            _head = h;
+            invalidate();
+        }
+    }
+
+    void LoadingSpinner::start()
+    {
+        if (_running)
+            return;
+        _running = true;
+        _started = false; // re-anchor the clock at the next update()
+    }
+
+    void LoadingSpinner::stop()
+    {
+        _running = false;
+    }
+
+    void LoadingSpinner::setColors(color_t active, color_t inactive, color_t bg)
+    {
+        _active = active;
+        _inactive = inactive;
+        _bg = bg;
+        invalidate();
+    }
+
+    void LoadingSpinner::draw(Canvas &c)
+    {
+        c.fillRect(_bounds, _bg);
+        const int R = (int)imin(_bounds.w, _bounds.h) / 2 - 1;
+        if (R < 2)
+            return;
+        const int cx = _bounds.x + _bounds.w / 2, cy = _bounds.y + _bounds.h / 2;
+        // dot size: as big as fits without neighbours touching, at most R/4
+        const float gap = 2.0f * 3.14159265f / _dots;
+        const int dr = (int)imax(1, imin(R / 4, (int32_t)((R - R / 4) * gap * 0.4f)));
+        const float ring = (float)(R - dr);
+
+        for (uint8_t i = 0; i < _dots; i++)
+        {
+            // how far behind the head this dot is: 0 = head, brightest
+            const int behind = (_head - i + _dots) % _dots;
+            const int n = _dots - 1;
+            const int r5a = _active >> 11, g6a = (_active >> 5) & 0x3F, b5a = _active & 0x1F;
+            const int r5b = _inactive >> 11, g6b = (_inactive >> 5) & 0x3F, b5b = _inactive & 0x1F;
+            const color_t col = (color_t)(((r5a + (r5b - r5a) * behind / n) << 11) |
+                                          ((g6a + (g6b - g6a) * behind / n) << 5) |
+                                          (b5a + (b5b - b5a) * behind / n));
+            const float a = i * gap;
+            const int x = cx + (int)lroundf(ring * sinf(a));
+            const int y = cy - (int)lroundf(ring * cosf(a));
+            c.fillCircle(x, y, dr, col);
+        }
+    }
+
     // ------------------------------------------------------------------ Screen
     Screen::Screen(int16_t width, int16_t height, color_t background)
         : _dirty(width, height), _background(background), _w(width), _h(height)

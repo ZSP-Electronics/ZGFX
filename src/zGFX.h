@@ -6,3 +6,4 @@
 #include "primitives/zgfx_primitives.h"
 #include "zgfx_dirty.h"
 #include "widgets/zgfx_widgets.h"
+#include "widgets/zgfx_controls.h"

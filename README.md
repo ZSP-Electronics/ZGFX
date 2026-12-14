@@ -23,7 +23,8 @@ use `symlink://C:/path/to/ZGFX` instead.
 | `fonts/gfxfont.h` | `GFXfont` / `GFXglyph`: the Adafruit GFX / TFT_eSPI font format |
 | `fonts/zgfx_font5x7.h` | built-in 5x7 font (ASCII 32..126) as a header-only `GFXfont` |
 | `zgfx_dirty.*` | `DirtyTracker`: redraw set for a double-buffered display |
-| `widgets/zgfx_widgets.*` | `Widget`, `Label`, `Button`, `ProgressBar`, `Compass`, `Horizon`, and `Screen` (draw order, touch routing, rendering) |
+| `widgets/zgfx_widgets.*` | `Widget`, `Label`, `Button`, `ProgressBar`, `Compass`, `Horizon`, `LoadingSpinner`, and `Screen` (draw order, touch routing, rendering) |
+| `widgets/zgfx_controls.*` | Input controls: `Checkbox`, `Switch` and `Slider` (horizontal or vertical), `Spinner` (number with -/+), `Dropdown`, `Joystick` |
 
 ## Canvas
 
@@ -94,6 +95,24 @@ screen.endFrame();                        // after presenting
 area being redrawn, so a widget just draws itself fully. Anything that changes the result
 calls `invalidate()`. Touch goes to the topmost widget under a finger on `Down`; `Move` and
 `Up` keep going to that widget (per finger id, up to 5) even if the finger leaves it.
+
+| Widget | Use |
+|---|---|
+| `Label` | One line of text on a solid background (`setText`, `setFont`) |
+| `Button` | Tap to call back; pressed look while held (`setOnClick`) |
+| `ProgressBar` | Value between a min and a max (`setValue`) |
+| `Compass`, `Horizon` | Heading dial and attitude indicator |
+| `LoadingSpinner` | Busy indicator: ring of dots with a fading tail; call `update(millis())` each frame (`start`, `stop`) |
+| `Checkbox` | Box + label, tap to toggle (`checked`, `setChecked`) |
+| `Switch` | On/off toggle, `Orientation::Horizontal` or `Vertical` (`on`, `setOn`) |
+| `Slider` | Drag a thumb over a range, horizontal or vertical (`value`, `setValue`, `setRange`) |
+| `Spinner` | Number with -/+ buttons, step and optional wrap (`value`, `setStep`, `setWrap`) |
+| `Dropdown` | Pick one of a list; opens down, or up if there is no room (`selected`, `setItems`) |
+| `Joystick` | Knob that follows the finger and springs back; `x()`, `y()` in -100..100, +y up |
+
+The input controls call `setOnChange(callback, user)` only when the user changes the value,
+never for `set...()` calls from code. Add a `Dropdown` to the `Screen` after anything its
+open list may cover, so the list draws on top and receives the touches.
 
 ## Test
 

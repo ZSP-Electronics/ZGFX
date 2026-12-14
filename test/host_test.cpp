@@ -1094,6 +1094,383 @@ static void testPolygons()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Input controls
+
+static void tap(Screen &s, int x, int y, uint8_t id = 0)
+{
+    s.touch(TouchEvent{TouchEvent::Down, (int16_t)x, (int16_t)y, id});
+    s.touch(TouchEvent{TouchEvent::Up, (int16_t)x, (int16_t)y, id});
+}
+
+// draw() paints every pixel of the bounds (they all claim opaque()) and nothing outside.
+static bool drawsExactlyBounds(Widget &w, int W, int H)
+{
+    const color_t SENTINEL = 0xBEEF;
+    Guarded g(W, H);
+    Canvas c = g.canvas();
+    c.clear(SENTINEL);
+    w.draw(c);
+    if (!g.borderIntact() || !w.opaque())
+        return false;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if ((c.getPixel(x, y) == SENTINEL) == w.bounds().contains(x, y))
+                return false;
+    return true;
+}
+
+static void testCheckboxAndSwitch()
+{
+    Screen s(200, 100);
+    Checkbox cb(Rect{10, 10, 80, 16}, "Wi-Fi");
+    Switch hs(Rect{10, 40, 40, 20}), vs(Rect{100, 10, 20, 40}, Orientation::Vertical, true);
+    ClickCounter n1, n2, n3;
+    cb.setOnChange(&ClickCounter::cb, &n1);
+    hs.setOnChange(&ClickCounter::cb, &n2);
+    vs.setOnChange(&ClickCounter::cb, &n3);
+    s.add(&cb);
+    s.add(&hs);
+    s.add(&vs);
+
+    // tap anywhere on it (box or label) toggles and reports
+    tap(s, 12, 15);
+    CHECK(cb.checked() && n1.clicks == 1);
+    tap(s, 70, 15);
+    CHECK(!cb.checked() && n1.clicks == 2);
+    // pressed while down; drag off then release cancels
+    s.touch(TouchEvent{TouchEvent::Down, 12, 15, 0});
+    CHECK(cb.pressed());
+    s.touch(TouchEvent{TouchEvent::Move, 150, 90, 0});
+    CHECK(!cb.pressed());
+    s.touch(TouchEvent{TouchEvent::Up, 150, 90, 0});
+    CHECK(!cb.checked() && n1.clicks == 2);
+    // code changes don't call back
+    cb.setChecked(true);
+    CHECK(cb.checked() && n1.clicks == 2);
+
+    tap(s, 20, 50);
+    CHECK(hs.on() && n2.clicks == 1);
+    tap(s, 110, 20);
+    CHECK(!vs.on() && n3.clicks == 1);
+    hs.setOn(false);
+    CHECK(!hs.on() && n2.clicks == 1);
+
+    // every state paints exactly its box
+    CHECK(drawsExactlyBounds(cb, 200, 100));
+    cb.setChecked(false);
+    CHECK(drawsExactlyBounds(cb, 200, 100));
+    for (int i = 0; i < 2; i++)
+    {
+        hs.setOn(i);
+        vs.setOn(i);
+        CHECK(drawsExactlyBounds(hs, 200, 100) && drawsExactlyBounds(vs, 200, 100));
+    }
+
+    // the knob sits at the "on" end: right for horizontal, top for vertical
+    {
+        Guarded g(200, 100);
+        Canvas c = g.canvas();
+        hs.setOn(true);
+        vs.setOn(true);
+        hs.draw(c);
+        vs.draw(c);
+        CHECK(c.getPixel(40, 50) == colors::White && c.getPixel(20, 50) != colors::White);
+        CHECK(c.getPixel(110, 20) == colors::White && c.getPixel(110, 40) != colors::White);
+        hs.setOn(false);
+        vs.setOn(false);
+        hs.draw(c);
+        vs.draw(c);
+        CHECK(c.getPixel(20, 50) == colors::White && c.getPixel(40, 50) != colors::White);
+        CHECK(c.getPixel(110, 40) == colors::White && c.getPixel(110, 20) != colors::White);
+    }
+}
+
+static void testSlider()
+{
+    Screen s(200, 200);
+    Slider h(Rect{10, 10, 121, 20}, Orientation::Horizontal, 0, 100);
+    Slider v(Rect{150, 10, 20, 121}, Orientation::Vertical, -50, 50);
+    ClickCounter nh, nv;
+    h.setOnChange(&ClickCounter::cb, &nh);
+    v.setOnChange(&ClickCounter::cb, &nv);
+    s.add(&h);
+    s.add(&v);
+
+    // horizontal: min at the left, max at the right, jump on touch, drag to follow
+    tap(s, 10, 20);
+    CHECK(h.value() == 0 && nh.clicks == 0); // already 0: no change, no callback
+    tap(s, 130, 20);
+    CHECK(h.value() == 100 && nh.clicks == 1);
+    s.touch(TouchEvent{TouchEvent::Down, 70, 20, 0});
+    CHECK(h.dragging() && h.value() > 40 && h.value() < 60);
+    int last = h.value();
+    bool monotonic = true;
+    for (int x = 70; x < 140; x += 3)
+    {
+        s.touch(TouchEvent{TouchEvent::Move, (int16_t)x, 90, 0}); // y doesn't matter
+        monotonic = monotonic && h.value() >= last;
+        last = h.value();
+    }
+    s.touch(TouchEvent{TouchEvent::Up, 300, 20, 0});
+    CHECK(monotonic && !h.dragging() && h.value() == 100);
+    s.touch(TouchEvent{TouchEvent::Down, 70, 20, 0});
+    s.touch(TouchEvent{TouchEvent::Move, -40, 20, 0}); // past the end: clamped
+    s.touch(TouchEvent{TouchEvent::Up, -40, 20, 0});
+    CHECK(h.value() == 0);
+
+    // vertical: min at the bottom, max at the top
+    tap(s, 160, 130);
+    CHECK(v.value() == -50);
+    tap(s, 160, 10);
+    CHECK(v.value() == 50 && nv.clicks == 1); // the first tap left it at -50: no change
+    tap(s, 160, 70);
+    CHECK(v.value() > -10 && v.value() < 10);
+
+    // every value is reachable by touch: 121 px track, 101 values
+    bool all = true;
+    for (int x = 10; x < 131; x++)
+    {
+        tap(s, x, 20);
+        all = all && h.value() >= 0 && h.value() <= 100;
+    }
+    int hits[101] = {};
+    for (int x = 0; x < 200; x++)
+    {
+        tap(s, x, 20);
+        hits[h.value()]++;
+    }
+    for (int i = 0; i <= 100; i += 10)
+        all = all && hits[i] > 0;
+    CHECK(all);
+
+    // code changes clamp and don't call back
+    const int before = nh.clicks;
+    h.setValue(500);
+    CHECK(h.value() == 100);
+    h.setRange(0, 10);
+    CHECK(h.value() == 10 && h.minValue() == 0 && h.maxValue() == 10 && nh.clicks == before);
+    h.setRange(5, 5); // empty range: max becomes min + 1
+    CHECK(h.maxValue() == 6);
+
+    for (int32_t val : {-50, 0, 50})
+    {
+        v.setValue(val);
+        CHECK(drawsExactlyBounds(v, 200, 200));
+    }
+    h.setValue(6);
+    CHECK(drawsExactlyBounds(h, 200, 200));
+}
+
+static void testSpinner()
+{
+    Screen s(200, 100);
+    Spinner sp(Rect{10, 10, 100, 24}, 0, 10, 3);
+    ClickCounter n;
+    sp.setOnChange(&ClickCounter::cb, &n);
+    s.add(&sp);
+
+    tap(s, 100, 20); // +
+    CHECK(sp.value() == 3 && n.clicks == 1);
+    tap(s, 100, 20);
+    tap(s, 100, 20);
+    CHECK(sp.value() == 9);
+    tap(s, 100, 20); // stops at max
+    CHECK(sp.value() == 10 && n.clicks == 4);
+    tap(s, 100, 20); // already there: nothing
+    CHECK(sp.value() == 10 && n.clicks == 4);
+    tap(s, 15, 20); // -
+    CHECK(sp.value() == 7 && n.clicks == 5);
+    tap(s, 60, 20); // the number itself: nothing
+    CHECK(sp.value() == 7 && n.clicks == 5);
+
+    // press highlights; sliding off, or onto the other button, cancels
+    s.touch(TouchEvent{TouchEvent::Down, 15, 20, 0});
+    CHECK(sp.pressedButton() == -1);
+    s.touch(TouchEvent{TouchEvent::Move, 100, 20, 0});
+    CHECK(sp.pressedButton() == 0);
+    s.touch(TouchEvent{TouchEvent::Up, 100, 20, 0});
+    CHECK(sp.value() == 7 && sp.pressedButton() == 0);
+
+    // wrap
+    sp.setWrap(true);
+    sp.setValue(10);
+    tap(s, 100, 20);
+    CHECK(sp.value() == 0);
+    tap(s, 15, 20);
+    CHECK(sp.value() == 10);
+
+    sp.setValue(-5);
+    CHECK(sp.value() == 0);
+    sp.setStep(0); // ignored: step stays at least 1
+    sp.setWrap(false);
+    tap(s, 100, 20);
+    CHECK(sp.value() == 1);
+    CHECK(drawsExactlyBounds(sp, 200, 100));
+    s.touch(TouchEvent{TouchEvent::Down, 100, 20, 0});
+    CHECK(drawsExactlyBounds(sp, 200, 100));
+    s.touch(TouchEvent{TouchEvent::Up, 100, 20, 0});
+}
+
+static void testDropdown()
+{
+    static const char *const items[] = {"Red", "Green", "Blue", "White"};
+    Screen s(120, 100);
+    Dropdown dd(Rect{10, 10, 80, 12}, items, 4, 1);
+    ClickCounter n;
+    dd.setOnChange(&ClickCounter::cb, &n);
+    s.add(&dd);
+    CHECK(dd.selected() == 1 && strcmp(dd.selectedText(), "Green") == 0);
+
+    // tap opens: the list hangs below, one row per item
+    tap(s, 20, 15);
+    CHECK(dd.isOpen() && dd.bounds() == (Rect{10, 10, 80, 60}));
+    CHECK(drawsExactlyBounds(dd, 120, 100));
+    // tap an item: picked, closed, reported
+    tap(s, 20, 10 + 12 * 3 + 5); // row 2 = "Blue"
+    CHECK(!dd.isOpen() && dd.selected() == 2 && n.clicks == 1 && dd.bounds() == (Rect{10, 10, 80, 12}));
+    // re-picking the same item closes without a callback
+    tap(s, 20, 15);
+    tap(s, 20, 10 + 12 * 3 + 5);
+    CHECK(!dd.isOpen() && n.clicks == 1);
+    // tap the header again to close
+    tap(s, 20, 15);
+    tap(s, 20, 15);
+    CHECK(!dd.isOpen() && dd.selected() == 2);
+    // press on the header, drag down the list, release on an item: picks it
+    s.touch(TouchEvent{TouchEvent::Down, 20, 15, 0});
+    s.touch(TouchEvent{TouchEvent::Up, 20, 15, 0});
+    s.touch(TouchEvent{TouchEvent::Down, 20, 15, 0});
+    s.touch(TouchEvent{TouchEvent::Move, 20, 30, 0});
+    s.touch(TouchEvent{TouchEvent::Move, 20, 62, 0});
+    s.touch(TouchEvent{TouchEvent::Up, 20, 62, 0}); // row 3: y 58..69
+    CHECK(dd.selected() == 3 && n.clicks == 2 && !dd.isOpen());
+    // releasing outside does nothing, list stays open
+    tap(s, 20, 15);
+    s.touch(TouchEvent{TouchEvent::Down, 20, 30, 0});
+    s.touch(TouchEvent{TouchEvent::Move, 110, 95, 0});
+    s.touch(TouchEvent{TouchEvent::Up, 110, 95, 0});
+    CHECK(dd.isOpen() && dd.selected() == 3);
+    dd.close();
+    CHECK(!dd.isOpen() && dd.bounds() == (Rect{10, 10, 80, 12}));
+
+    // near the bottom of the screen the list opens upward
+    Dropdown low(Rect{10, 80, 80, 12}, items, 4);
+    s.add(&low);
+    tap(s, 20, 85);
+    CHECK(low.isOpen() && low.bounds() == (Rect{10, 32, 80, 60}));
+    CHECK(drawsExactlyBounds(low, 120, 100));
+    tap(s, 20, 32 + 5); // the top row is item 0
+    CHECK(low.selected() == 0 && !low.isOpen() && low.bounds() == (Rect{10, 80, 80, 12}));
+    low.open();
+    tap(s, 20, 32 + 12 * 3 + 5); // item 3, just above the header
+    CHECK(low.selected() == 3);
+
+    // code changes: no callback; bad index ignored; empty list never opens
+    dd.setSelected(0);
+    dd.setSelected(9);
+    CHECK(dd.selected() == 0 && n.clicks == 2);
+    dd.setItems(nullptr, 3);
+    tap(s, 20, 15);
+    CHECK(!dd.isOpen() && dd.count() == 0 && strcmp(dd.selectedText(), "") == 0);
+    CHECK(drawsExactlyBounds(dd, 120, 100));
+}
+
+static void testJoystick()
+{
+    Screen s(200, 200);
+    Joystick js(Rect{50, 50, 81, 81}); // centre (90, 90)
+    ClickCounter n;
+    js.setOnChange(&ClickCounter::cb, &n);
+    s.add(&js);
+
+    s.touch(TouchEvent{TouchEvent::Down, 90, 90, 0});
+    CHECK(js.active() && js.x() == 0 && js.y() == 0 && n.clicks == 0);
+    s.touch(TouchEvent{TouchEvent::Move, 199, 90, 0}); // far right: clamped
+    CHECK(js.x() == 100 && js.y() == 0 && n.clicks == 1);
+    s.touch(TouchEvent{TouchEvent::Move, 90, 0, 0}); // up is +y
+    CHECK(js.x() == 0 && js.y() == 100);
+    s.touch(TouchEvent{TouchEvent::Move, 0, 199, 0}); // down-left, limited to the circle
+    CHECK(js.x() < -55 && js.y() < -70 && js.x() * js.x() + js.y() * js.y() <= 101 * 101);
+    CHECK(drawsExactlyBounds(js, 200, 200));
+    s.touch(TouchEvent{TouchEvent::Move, 95, 88, 0}); // small offsets are proportional
+    CHECK(js.x() > 0 && js.x() < 50 && js.y() > 0 && js.y() < 30);
+    const int before = n.clicks;
+    s.touch(TouchEvent{TouchEvent::Up, 95, 88, 0}); // springs back
+    CHECK(!js.active() && js.x() == 0 && js.y() == 0 && n.clicks == before + 1);
+    CHECK(drawsExactlyBounds(js, 200, 200));
+
+    // tiny joystick still works
+    Joystick tiny(Rect{0, 0, 6, 6});
+    s.add(&tiny);
+    s.touch(TouchEvent{TouchEvent::Down, 5, 3, 1});
+    s.touch(TouchEvent{TouchEvent::Up, 5, 3, 1});
+    CHECK(tiny.x() == 0 && drawsExactlyBounds(tiny, 200, 200));
+}
+
+static void testLoadingSpinner()
+{
+    Screen s(100, 100);
+    LoadingSpinner sp(Rect{10, 10, 41, 41}, 8, 800); // 100 ms per dot
+    s.add(&sp);
+    s.endFrame();
+    s.endFrame();
+    CHECK(!s.dirty().pending());
+
+    // first update anchors the clock: no jump, no redraw
+    sp.update(5000);
+    CHECK(sp.head() == 0 && !s.dirty().pending());
+    sp.update(5099);
+    CHECK(sp.head() == 0 && !s.dirty().pending()); // same dot: nothing to redraw
+    sp.update(5100);
+    CHECK(sp.head() == 1 && s.dirty().pending());
+    sp.update(5000 + 800 * 3 + 350); // whole turns don't matter
+    CHECK(sp.head() == 3);
+
+    // stop freezes; start carries on from the same dot
+    sp.stop();
+    sp.update(9999);
+    CHECK(!sp.running() && sp.head() == 3);
+    sp.start();
+    sp.update(20000);
+    CHECK(sp.running() && sp.head() == 3);
+    sp.update(20100);
+    CHECK(sp.head() == 4);
+
+    // millis() wrapping round
+    LoadingSpinner w(Rect{0, 0, 20, 20}, 4, 400);
+    w.update(0xFFFFFF00u);
+    w.update(0xFFFFFF00u + 250u); // past the wrap
+    CHECK(w.head() == 2);
+
+    // the head is the bright dot: top at 0, right side at 2 of 8
+    {
+        LoadingSpinner d(Rect{0, 0, 41, 41}, 8, 800);
+        d.setColors(colors::Red, colors::Blue, colors::Black);
+        Guarded g(41, 41);
+        Canvas c = g.canvas();
+        d.draw(c);
+        CHECK(c.getPixel(20, 4) == colors::Red && c.getPixel(36, 20) != colors::Red);
+        d.update(0);
+        d.update(250);
+        d.draw(c);
+        CHECK(d.head() == 2 && c.getPixel(36, 20) == colors::Red && c.getPixel(20, 4) != colors::Red);
+        // the dot just behind the head is between the two colours
+        const color_t behind = c.getPixel(32, 8);
+        CHECK(behind != colors::Red && behind != colors::Blue && behind != colors::Black);
+        CHECK(drawsExactlyBounds(d, 60, 60));
+    }
+
+    // limits
+    LoadingSpinner few(Rect{0, 0, 30, 30}, 1, 0), many(Rect{0, 0, 30, 30}, 200);
+    CHECK(few.dots() == LoadingSpinner::MIN_DOTS && many.dots() == LoadingSpinner::MAX_DOTS);
+    few.update(1);
+    few.update(2); // period 0 was raised to 1 ms: no divide by zero
+    CHECK(drawsExactlyBounds(few, 40, 40) && drawsExactlyBounds(many, 40, 40));
+    LoadingSpinner tiny(Rect{5, 5, 3, 3});
+    CHECK(drawsExactlyBounds(tiny, 20, 20));
+}
+
 int main()
 {
     testTypes();
@@ -1115,6 +1492,12 @@ int main()
     testBitmaps();
     testAlignedText();
     testPolygons();
+    testCheckboxAndSwitch();
+    testSlider();
+    testSpinner();
+    testDropdown();
+    testJoystick();
+    testLoadingSpinner();
 
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

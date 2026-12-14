@@ -1,8 +1,11 @@
 // ZGFX on-target demo: generic ESP32 + SPI TFT (ILI9341 / ST7789, 320x240 landscape).
 //
-// Shows every Canvas primitive (in two custom widgets), the stock widgets (Label,
-// Button, ProgressBar, Compass, Horizon), touch routing (BOOT button presses the
-// on-screen Button), visibility toggling and dirty-rect redraws.
+// Page 1 shows every Canvas primitive (in two custom widgets) and the display
+// widgets (Label, Button, ProgressBar, Compass, Horizon). Page 2 shows the input
+// controls (Checkbox, Switch, Slider, Spinner, Dropdown, Joystick) and a
+// LoadingSpinner. With no touch panel attached, a script drives the controls
+// through Screen::touch() like real fingers.
+// The BOOT button taps the on-screen "Next page" button to switch pages.
 //
 // A plain ESP32 has no PSRAM, so there is no full-screen frame buffer: the panel's
 // own GRAM is the frame buffer. Each frame, only the dirty areas are drawn, a strip
@@ -229,28 +232,154 @@ public:
 };
 
 // ---------------------------------------------------------------------------
-// Layout (320x240)
+// Layout (320x240). Two pages; the title, button and stats line are on both.
 
+// shared
 static Label title(Rect{0, 0, W, 18}, "ZGFX ESP32 demo", colors::White, rgb(40, 60, 110), 2);
+static Button button(Rect{164, 128, 152, 34}, "Next page");
+static Label stats(Rect{4, 228, 312, 8}, "", colors::Green, BACKGROUND);
+
+// page 1: primitives and display widgets
 static PrimitivesPanel prims(Rect{4, 22, 152, 120});
 static Compass compass(Rect{164, 22, 72, 72});
 static Horizon horizon(Rect{244, 22, 72, 72});
 static Label attitude(Rect{164, 98, 152, 8}, "", colors::LightGray, BACKGROUND);
 static ProgressBar progress(Rect{164, 110, 152, 12});
-static Button button(Rect{164, 128, 152, 34}, "Press BOOT");
-static Label clicks(Rect{4, 150, 152, 8}, "clicks: 0", colors::White, BACKGROUND);
+static Label clicks(Rect{4, 150, 152, 8}, "BOOT = tap the button", colors::White, BACKGROUND);
 static Label blinker(Rect{4, 164, 152, 8}, "setVisible() blink", colors::Yellow, BACKGROUND);
 static Label heap(Rect{4, 178, 312, 8}, "", colors::Gray, BACKGROUND);
 static ExtrasPanel extras(Rect{4, 190, 312, 34});
-static Label stats(Rect{4, 228, 312, 8}, "", colors::Green, BACKGROUND);
 
-static int g_clickCount = 0;
+// page 2: input controls, driven by simulated touches (the demo has no touch panel)
+static const char *const COLOURS[] = {"Red", "Green", "Blue", "White"};
+static Checkbox checkbox(Rect{8, 24, 140, 14}, "Checkbox");
+static Switch switchH(Rect{8, 46, 44, 20});
+static Switch switchV(Rect{60, 46, 20, 44}, Orientation::Vertical);
+static Label switchLabel(Rect{88, 62, 60, 8}, "switches", colors::LightGray, BACKGROUND);
+static Spinner spinner(Rect{8, 98, 140, 26}, 0, 20, 1);
+static Slider sliderH(Rect{8, 132, 140, 20});
+static Slider sliderV(Rect{164, 24, 20, 98}, Orientation::Vertical);
+static Joystick joystick(Rect{204, 24, 98, 98});
+static Label values(Rect{164, 172, 152, 8}, "", colors::LightGray, BACKGROUND);
+static Label values2(Rect{164, 184, 152, 8}, "", colors::LightGray, BACKGROUND);
+static LoadingSpinner loading(Rect{164, 196, 28, 28}, 10, 900);
+static Label loadingLabel(Rect{198, 206, 110, 8}, "loading...", colors::LightGray, BACKGROUND);
+static Dropdown dropdown(Rect{8, 160, 140, 16}, COLOURS, 4); // added last: its list draws on top
 
-static void onClick(void *)
+static Widget *const PAGE1[] = {&prims, &compass, &horizon, &attitude, &progress, &clicks, &blinker, &heap, &extras};
+static Widget *const PAGE2[] = {&checkbox, &switchH, &switchV, &switchLabel, &spinner, &sliderH, &sliderV,
+                                &joystick, &values, &values2, &loading, &loadingLabel, &dropdown};
+
+static int g_page = 0;
+static uint32_t g_pageStart = 0;
+
+// ids for the simulated fingers (0 is the BOOT button)
+enum : uint8_t
 {
-    char s[24];
-    snprintf(s, sizeof(s), "clicks: %d", ++g_clickCount);
-    clicks.setText(s);
+    FINGER_JOYSTICK = 1,
+    FINGER_SLIDER = 2,
+    FINGER_TAP = 3
+};
+static bool g_joyHeld = false, g_sliderHeld = false;
+
+static void touchAt(TouchEvent::Type type, int x, int y, uint8_t id)
+{
+    TouchEvent e;
+    e.type = type;
+    e.x = (int16_t)x;
+    e.y = (int16_t)y;
+    e.id = id;
+    screen.touch(e);
+}
+
+static void tapCentre(const Widget &w)
+{
+    const Rect &r = w.bounds();
+    touchAt(TouchEvent::Down, r.x + r.w / 2, r.y + r.h / 2, FINGER_TAP);
+    touchAt(TouchEvent::Up, r.x + r.w / 2, r.y + r.h / 2, FINGER_TAP);
+}
+
+static void releaseFingers()
+{
+    if (g_joyHeld)
+        touchAt(TouchEvent::Up, joystick.bounds().x, joystick.bounds().y, FINGER_JOYSTICK);
+    if (g_sliderHeld)
+        touchAt(TouchEvent::Up, sliderH.bounds().x, sliderH.bounds().y, FINGER_SLIDER);
+    g_joyHeld = g_sliderHeld = false;
+    dropdown.close();
+}
+
+static void showPage(int page)
+{
+    releaseFingers();
+    g_page = page;
+    g_pageStart = millis();
+    for (Widget *w : PAGE1)
+        w->setVisible(page == 0);
+    for (Widget *w : PAGE2)
+        w->setVisible(page == 1);
+    title.setText(page == 0 ? "ZGFX demo: drawing" : "ZGFX demo: controls");
+}
+
+static void onClick(void *) { showPage(1 - g_page); }
+
+// Page 2's script: a finger circles the joystick, another drags the slider back
+// and forth, and taps flip the other controls now and then.
+static void animateControls(float t)
+{
+    const uint32_t ms = millis() - g_pageStart;
+
+    const Rect &j = joystick.bounds();
+    const int jx = j.x + j.w / 2 + (int)(40 * cosf(t * 1.5f)), jy = j.y + j.h / 2 + (int)(40 * sinf(t * 1.5f) * cosf(t * 0.4f));
+    touchAt(g_joyHeld ? TouchEvent::Move : TouchEvent::Down, jx, jy, FINGER_JOYSTICK);
+    g_joyHeld = true;
+
+    const Rect &sl = sliderH.bounds();
+    const int sx = sl.x + (int)((sl.w - 1) * (0.5f + 0.5f * sinf(t * 0.8f)));
+    touchAt(g_sliderHeld ? TouchEvent::Move : TouchEvent::Down, sx, sl.y + sl.h / 2, FINGER_SLIDER);
+    g_sliderHeld = true;
+
+    sliderV.setValue((int32_t)(50 + 50 * sinf(t * 0.5f))); // set from code: no callback
+
+    // one scripted tap per 700 ms step
+    static uint32_t lastStep = 0;
+    const uint32_t step = ms / 700;
+    if (step == lastStep)
+        return;
+    lastStep = step;
+    switch (step % 8)
+    {
+    case 0:
+        tapCentre(checkbox);
+        break;
+    case 1:
+        tapCentre(switchH);
+        break;
+    case 2: // open the dropdown...
+        touchAt(TouchEvent::Down, dropdown.bounds().x + 10, dropdown.bounds().y + 8, FINGER_TAP);
+        touchAt(TouchEvent::Up, dropdown.bounds().x + 10, dropdown.bounds().y + 8, FINGER_TAP);
+        break;
+    case 3: // ...and pick the next item
+    {
+        const Rect &d = dropdown.bounds();
+        const int row = (dropdown.selected() + 1) % dropdown.count();
+        touchAt(TouchEvent::Down, d.x + 10, d.y + 16 * (row + 1) + 8, FINGER_TAP);
+        touchAt(TouchEvent::Up, d.x + 10, d.y + 16 * (row + 1) + 8, FINGER_TAP);
+        break;
+    }
+    case 4:
+        tapCentre(switchV);
+        break;
+    case 5:
+    case 6:
+    case 7:
+    {
+        const Rect &sp = spinner.bounds(); // tap "+" (wraps at the top)
+        touchAt(TouchEvent::Down, sp.right() - 5, sp.y + sp.h / 2, FINGER_TAP);
+        touchAt(TouchEvent::Up, sp.right() - 5, sp.y + sp.h / 2, FINGER_TAP);
+        break;
+    }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -266,12 +395,7 @@ static void pollButton()
     g_btnDown = down;
 
     const Rect &b = button.bounds();
-    TouchEvent e;
-    e.type = down ? TouchEvent::Down : TouchEvent::Up;
-    e.x = (int16_t)(b.x + b.w / 2);
-    e.y = (int16_t)(b.y + b.h / 2);
-    e.id = 0;
-    screen.touch(e);
+    touchAt(down ? TouchEvent::Down : TouchEvent::Up, b.x + b.w / 2, b.y + b.h / 2, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -290,20 +414,19 @@ void setup()
     button.setOnClick(onClick, nullptr);
     compass.setValid(true);
     horizon.setValid(true);
+    spinner.setWrap(true);
 
+    // draw order = add order; the dropdown (last in PAGE2) ends up on top, so its
+    // open list covers the widgets below it and gets their touches
     addWidget(&title);
-    addWidget(&prims);
-    addWidget(&compass);
-    addWidget(&horizon);
-    addWidget(&attitude);
-    addWidget(&progress);
     addWidget(&button);
-    addWidget(&clicks);
-    addWidget(&blinker);
-    addWidget(&heap);
-    addWidget(&extras);
     addWidget(&stats);
+    for (Widget *w : PAGE1)
+        addWidget(w);
+    for (Widget *w : PAGE2)
+        addWidget(w);
 
+    showPage(0);
     screen.invalidateAll();
     flush();
 
@@ -320,23 +443,34 @@ void loop()
 
     pollButton();
 
-    // animate
+    // animate whichever page is showing
     const float heading = fmodf(t * 30.0f, 360.0f);
     const float pitch = 15.0f * sinf(t * 0.9f);
     const float roll = 30.0f * sinf(t * 0.6f);
-    compass.setHeading(heading);
-    horizon.setAttitude(pitch, roll);
-    prims.setSpin(fmodf(t * 180.0f, 360.0f));
-    progress.setValue((int32_t)(millis() / 40) % 101);
-
     char s[48];
-    snprintf(s, sizeof(s), "HDG %03d  P %+03d  R %+03d", (int)heading, (int)pitch, (int)roll);
-    attitude.setText(s); // only redraws when the text changes
-
-    if (millis() - lastBlink >= 1000)
+    if (g_page == 0)
     {
-        lastBlink = millis();
-        blinker.setVisible(!blinker.visible());
+        compass.setHeading(heading);
+        horizon.setAttitude(pitch, roll);
+        prims.setSpin(fmodf(t * 180.0f, 360.0f));
+        progress.setValue((int32_t)(millis() / 40) % 101);
+        snprintf(s, sizeof(s), "HDG %03d  P %+03d  R %+03d", (int)heading, (int)pitch, (int)roll);
+        attitude.setText(s); // only redraws when the text changes
+
+        if (millis() - lastBlink >= 1000)
+        {
+            lastBlink = millis();
+            blinker.setVisible(!blinker.visible());
+        }
+    }
+    else
+    {
+        animateControls(t);
+        loading.update(millis()); // redraws only when the head moves to the next dot
+        snprintf(s, sizeof(s), "slider %3ld/%3ld  spin %2ld", (long)sliderH.value(), (long)sliderV.value(), (long)spinner.value());
+        values.setText(s);
+        snprintf(s, sizeof(s), "joy %+4d,%+4d  %s", joystick.x(), joystick.y(), dropdown.selectedText());
+        values2.setText(s);
     }
 
     flush();
