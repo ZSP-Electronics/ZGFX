@@ -19,7 +19,7 @@ use `symlink://C:/path/to/ZGFX` instead.
 | File (under `src/`) | What |
 |---|---|
 | `zgfx_types.h` | `color_t` (RGB565), `rgb()`, `Point`, `Rect`, `TouchEvent` |
-| `primitives/zgfx_canvas.*` | `Canvas`: a non-owning view of a pixel buffer and every primitive |
+| `primitives/zgfx_primitives.*` | `Canvas`: a non-owning view of a pixel buffer and every primitive |
 | `fonts/gfxfont.h` | `GFXfont` / `GFXglyph`: the Adafruit GFX / TFT_eSPI font format |
 | `fonts/zgfx_font5x7.h` | built-in 5x7 font (ASCII 32..126) as a header-only `GFXfont` |
 | `zgfx_dirty.*` | `DirtyTracker`: redraw set for a double-buffered display |
@@ -39,6 +39,17 @@ zgfx::Canvas tile = fb.sub({0, 0, 64, 64});     // shares the memory, own origin
 ```
 
 Everything is clipped to the canvas and to `setClip()`, so callers never bounds-check.
+
+| Group | Calls |
+|---|---|
+| Pixels | `drawPixel`, `getPixel`, `clear` |
+| Lines | `drawHLine`, `drawVLine`, `drawLine` |
+| Rectangles | `drawRect`, `fillRect`, `drawRoundRect`, `fillRoundRect`, `fillRectHGradient`, `fillRectVGradient` |
+| Circles, ellipses | `drawCircle`, `fillCircle`, `drawQuarterCircle`, `fillQuarterCircle` (`quarter::TopLeft \| ...`), `drawEllipse`, `fillEllipse` |
+| Triangles, polygons | `drawTriangle`, `fillTriangle`, `drawPolygon`, `fillPolygon` (`Point` array + count; `FillRule::NonZero` or `EvenOdd`) |
+| Images | `blit`, `blitKeyed` (transparent colour), `blitPixels`, `drawBitmap` / `drawXBitmap` (1-bit, MSB / LSB first, optional background) |
+| Text | `drawText`, `drawTextOpaque`, `drawTextAligned` / `drawTextAlignedOpaque` (`Datum::MiddleCenter`, ...), `textWidth`, `textHeight`, `lineHeight` |
+| Clipping | `setClip`, `resetClip`, `sub` |
 
 ## Fonts
 

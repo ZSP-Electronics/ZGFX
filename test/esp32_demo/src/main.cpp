@@ -1,6 +1,6 @@
 // ZGFX on-target demo: generic ESP32 + SPI TFT (ILI9341 / ST7789, 320x240 landscape).
 //
-// Shows every Canvas primitive (in a custom widget), the stock widgets (Label,
+// Shows every Canvas primitive (in two custom widgets), the stock widgets (Label,
 // Button, ProgressBar, Compass, Horizon), touch routing (BOOT button presses the
 // on-screen Button), visibility toggling and dirty-rect redraws.
 //
@@ -178,6 +178,56 @@ private:
     float _spin = 0;
 };
 
+// A strip of the shapes that mirror TFT_eSPI's extras: gradients, ellipses,
+// quarter circles, a triangle outline, a 1-bit bitmap, a polygon and aligned text.
+
+// 8x8 heart, MSB = leftmost pixel (drawBitmap format)
+static const uint8_t HEART[] = {0x66, 0xFF, 0xFF, 0xFF, 0x7E, 0x3C, 0x18, 0x00};
+
+class ExtrasPanel : public Widget
+{
+public:
+    explicit ExtrasPanel(const Rect &r) : Widget(r) {}
+
+    bool opaque() const override { return true; }
+
+    void draw(Canvas &c) override
+    {
+        const int x = _bounds.x, y = _bounds.y, h = _bounds.h;
+
+        c.fillRectVGradient(_bounds, rgb(30, 30, 60), rgb(5, 5, 10));
+        c.drawRect(_bounds, colors::Gray);
+
+        c.fillRectHGradient(Rect{(int16_t)(x + 4), (int16_t)(y + 4), 60, 10}, colors::Red, colors::Blue);
+        c.drawTextAligned(x + 34, y + h - 4, Datum::BottomCenter, "gradient", colors::White);
+
+        c.fillEllipse(x + 90, y + h / 2, 20, 9, rgb(0, 120, 60));
+        c.drawEllipse(x + 90, y + h / 2, 20, 9, colors::Green);
+
+        c.fillQuarterCircle(x + 130, y + h / 2, 12, quarter::TopLeft | quarter::BottomRight, colors::Yellow);
+        c.drawQuarterCircle(x + 130, y + h / 2, 12, quarter::All, colors::LightGray);
+
+        c.drawTriangle(x + 152, y + h - 5, x + 166, y + 5, x + 180, y + h - 5, colors::Cyan);
+
+        c.drawBitmap(x + 190, y + 6, HEART, 8, 8, colors::Red);
+        c.drawBitmap(x + 202, y + 6, HEART, 8, 8, colors::Magenta, colors::Black);
+
+        // pentagram: points in drawing order, filled then outlined
+        const int sx = x + 236, sy = y + h / 2;
+        const Point star[] = {
+            {(int16_t)sx, (int16_t)(sy - 15)},
+            {(int16_t)(sx + 9), (int16_t)(sy + 12)},
+            {(int16_t)(sx - 14), (int16_t)(sy - 5)},
+            {(int16_t)(sx + 14), (int16_t)(sy - 5)},
+            {(int16_t)(sx - 9), (int16_t)(sy + 12)},
+        };
+        c.fillPolygon(star, 5, rgb(255, 160, 0));
+        c.drawPolygon(star, 5, colors::White);
+
+        c.drawTextAligned(x + _bounds.w - 6, y + h / 2, Datum::MiddleRight, "right\naligned", colors::LightGray);
+    }
+};
+
 // ---------------------------------------------------------------------------
 // Layout (320x240)
 
@@ -191,6 +241,7 @@ static Button button(Rect{164, 128, 152, 34}, "Press BOOT");
 static Label clicks(Rect{4, 150, 152, 8}, "clicks: 0", colors::White, BACKGROUND);
 static Label blinker(Rect{4, 164, 152, 8}, "setVisible() blink", colors::Yellow, BACKGROUND);
 static Label heap(Rect{4, 178, 312, 8}, "", colors::Gray, BACKGROUND);
+static ExtrasPanel extras(Rect{4, 190, 312, 34});
 static Label stats(Rect{4, 228, 312, 8}, "", colors::Green, BACKGROUND);
 
 static int g_clickCount = 0;
@@ -250,6 +301,7 @@ void setup()
     addWidget(&clicks);
     addWidget(&blinker);
     addWidget(&heap);
+    addWidget(&extras);
     addWidget(&stats);
 
     screen.invalidateAll();

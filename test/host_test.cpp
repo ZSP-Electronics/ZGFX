@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <vector>
+#include <algorithm>
 
 using namespace zgfx;
 
@@ -675,6 +676,424 @@ static void testDials()
     CHECK(cg.borderIntact());
 }
 
+// ---------------------------------------------------------------------------
+// Shapes, gradients, bitmaps and aligned text added to match TFT_eSPI
+
+static void testShapesExtra()
+{
+    // triangle outline: corners lit, inside empty, stays on the canvas
+    {
+        Guarded g(40, 40);
+        Canvas c = g.canvas();
+        c.drawTriangle(2, 2, 37, 10, 12, 36, 1);
+        CHECK(c.getPixel(2, 2) == 1 && c.getPixel(37, 10) == 1 && c.getPixel(12, 36) == 1);
+        CHECK(c.getPixel(17, 16) == 0); // centroid
+        c.drawTriangle(-20, -20, 60, 5, 5, 60, 2);
+        CHECK(g.borderIntact());
+    }
+
+    // quarter::All reproduces the full circle exactly; quarters stay on their side
+    for (int r = 0; r <= 12; r++)
+    {
+        Guarded ga(30, 30), gb(30, 30), gc(30, 30), gd(30, 30);
+        Canvas a = ga.canvas(), b = gb.canvas(), q = gc.canvas(), u = gd.canvas();
+        a.fillCircle(15, 15, r, 1);
+        b.fillQuarterCircle(15, 15, r, quarter::All, 1);
+        CHECK(sameImage(a, b));
+        for (uint8_t bit = 1; bit <= 8; bit <<= 1)
+            u.fillQuarterCircle(15, 15, r, bit, 1); // the four quarters one by one
+        CHECK(sameImage(a, u));
+
+        a.clear(0);
+        b.clear(0);
+        a.drawCircle(15, 15, r, 1);
+        b.drawQuarterCircle(15, 15, r, quarter::All, 1);
+        CHECK(sameImage(a, b));
+
+        q.fillQuarterCircle(15, 15, r, quarter::TopLeft, 1);
+        q.drawQuarterCircle(15, 15, r, quarter::TopLeft, 1);
+        bool side = true;
+        for (int y = 0; y < 30; y++)
+            for (int x = 0; x < 30; x++)
+                if (q.getPixel(x, y) && (x > 15 || y > 15))
+                    side = false;
+        CHECK(side);
+    }
+    {
+        Guarded g(10, 10);
+        Canvas c = g.canvas();
+        c.fillQuarterCircle(5, 5, 4, 0, 1); // no quarters: nothing
+        c.drawQuarterCircle(5, 5, 4, 0, 1);
+        CHECK(countPixels(c, 1) == 0);
+    }
+
+    // ellipses: rx == ry is the filled circle; the outline is exactly the filled
+    // shape's boundary (no gaps, nothing outside it)
+    for (int r = 0; r <= 12; r++)
+    {
+        Guarded ga(30, 30), gb(30, 30);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        a.fillCircle(15, 15, r, 1);
+        b.fillEllipse(15, 15, r, r, 1);
+        CHECK(sameImage(a, b));
+    }
+    const int sizes[][2] = {{0, 0}, {0, 6}, {7, 0}, {1, 1}, {3, 9}, {14, 4}, {20, 11}, {11, 20}};
+    for (const auto &sz : sizes)
+    {
+        const int rx = sz[0], ry = sz[1];
+        Guarded gf(50, 50), go(50, 50);
+        Canvas f = gf.canvas(), o = go.canvas();
+        f.fillEllipse(25, 25, rx, ry, 1);
+        o.drawEllipse(25, 25, rx, ry, 1);
+        bool inside = true, covered = true;
+        for (int y = 0; y < 50; y++)
+        {
+            for (int x = 0; x < 50; x++)
+            {
+                if (o.getPixel(x, y) && !f.getPixel(x, y))
+                    inside = false;
+                const bool edge = f.getPixel(x, y) && (!f.getPixel(x - 1, y) || !f.getPixel(x + 1, y) ||
+                                                       !f.getPixel(x, y - 1) || !f.getPixel(x, y + 1));
+                if (edge && !o.getPixel(x, y))
+                    covered = false;
+            }
+        }
+        CHECK(inside && covered);
+        CHECK(f.getPixel(25 + rx, 25) && f.getPixel(25 - rx, 25) && f.getPixel(25, 25 + ry) && f.getPixel(25, 25 - ry));
+        CHECK(!f.getPixel(26 + rx, 25) && !f.getPixel(25, 26 + ry));
+    }
+    {
+        Guarded g(20, 20);
+        Canvas c = g.canvas();
+        c.fillEllipse(10, 10, 0, 5, 1); // degenerate: a line
+        CHECK(countPixels(c, 1) == 11);
+        c.fillEllipse(10, 10, -1, 5, 2); // negative: nothing
+        c.drawEllipse(10, 10, 5, -1, 2);
+        CHECK(countPixels(c, 2) == 0);
+        c.fillEllipse(0, 0, 40, 30, 3); // mostly off the canvas
+        c.drawEllipse(19, 19, 30, 40, 4);
+        CHECK(g.borderIntact());
+    }
+}
+
+static void testGradients()
+{
+    const color_t from = rgb(0, 0, 255), to = rgb(255, 255, 0);
+    Guarded g(40, 20);
+    Canvas c = g.canvas();
+
+    c.fillRectHGradient(Rect{5, 2, 30, 10}, from, to);
+    CHECK(c.getPixel(5, 2) == from && c.getPixel(34, 11) == to);
+    CHECK(c.getPixel(4, 5) == 0 && c.getPixel(35, 5) == 0); // only inside the rect
+    bool cols = true, mono = true;
+    for (int x = 5; x < 35; x++)
+    {
+        for (int y = 3; y < 12; y++)
+            cols = cols && c.getPixel(x, y) == c.getPixel(x, 2); // each column one colour
+        if (x > 5)
+            mono = mono && (c.getPixel(x, 2) >> 11) >= (c.getPixel(x - 1, 2) >> 11) &&
+                   (c.getPixel(x, 2) & 0x1F) <= (c.getPixel(x - 1, 2) & 0x1F);
+    }
+    CHECK(cols && mono);
+
+    // clipping doesn't restart the gradient
+    Guarded g2(40, 20);
+    Canvas d = g2.canvas();
+    d.setClip(Rect{20, 0, 10, 20});
+    d.fillRectHGradient(Rect{5, 2, 30, 10}, from, to);
+    bool same = true;
+    for (int x = 0; x < 40; x++)
+        same = same && d.getPixel(x, 5) == (x >= 20 && x < 30 ? c.getPixel(x, 5) : 0);
+    CHECK(same);
+
+    c.clear(0);
+    c.fillRectVGradient(Rect{0, 0, 40, 20}, colors::Black, colors::White);
+    CHECK(c.getPixel(7, 0) == colors::Black && c.getPixel(7, 19) == colors::White);
+    CHECK(c.getPixel(0, 10) == c.getPixel(39, 10) && c.getPixel(0, 10) != c.getPixel(0, 9));
+
+    // one pixel wide/high: the start colour
+    c.clear(0);
+    c.fillRectHGradient(Rect{0, 0, 1, 3}, from, to);
+    c.fillRectVGradient(Rect{5, 0, 3, 1}, to, from);
+    CHECK(c.getPixel(0, 2) == from && c.getPixel(7, 0) == to);
+
+    c.fillRectHGradient(Rect{-50, -50, 200, 200}, from, to);
+    CHECK(g.borderIntact());
+}
+
+static void testBitmaps()
+{
+    Guarded g(20, 10);
+    Canvas c = g.canvas();
+
+    // bit order: MSB-first puts 0x80 at the left, XBM (LSB-first) at the right
+    const uint8_t one[] = {0x80};
+    c.drawBitmap(0, 0, one, 8, 1, 1);
+    c.drawXBitmap(0, 1, one, 8, 1, 1);
+    CHECK(c.getPixel(0, 0) == 1 && countPixels(c, 1) == 2 && c.getPixel(7, 1) == 1);
+
+    // rows are padded to a byte; transparent leaves the rest, opaque fills it
+    const uint8_t msb[] = {0xA0, 0x40}; // 101 / 010
+    const uint8_t lsb[] = {0x05, 0x02}; // same picture, LSB first
+    c.clear(0);
+    c.drawBitmap(2, 2, msb, 3, 2, 1);
+    CHECK(c.getPixel(2, 2) == 1 && c.getPixel(3, 2) == 0 && c.getPixel(4, 2) == 1 && c.getPixel(3, 3) == 1);
+    CHECK(countPixels(c, 1) == 3);
+    c.drawBitmap(2, 2, msb, 3, 2, 1, 2);
+    CHECK(countPixels(c, 1) == 3 && countPixels(c, 2) == 3 && c.getPixel(5, 2) == 0);
+
+    Guarded g2(20, 10);
+    Canvas d = g2.canvas();
+    d.drawXBitmap(2, 2, lsb, 3, 2, 1, 2);
+    CHECK(sameImage(c, d));
+
+    // wider than a byte, clipped on every side
+    const uint8_t wide[] = {0xFF, 0xC0, 0x80, 0x40, 0xFF, 0xC0}; // 10x3 frame
+    c.clear(0);
+    c.drawBitmap(0, 0, wide, 10, 3, 1);
+    CHECK(countPixels(c, 1) == 10 + 2 + 10);
+    c.drawBitmap(-5, -1, wide, 10, 3, 1, 2);
+    c.drawBitmap(15, 8, wide, 10, 3, 1, 2);
+    c.drawBitmap(0, 0, nullptr, 10, 3, 1);
+    CHECK(g.borderIntact());
+}
+
+static void testAlignedText()
+{
+    // MiddleCenter at (x, y) == plain text at (x - w/2, y - h/2)
+    {
+        Guarded ga(60, 30), gb(60, 30);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        const char *s = "Hi!";
+        a.drawTextAligned(30, 15, Datum::MiddleCenter, s, 1, 2);
+        b.drawText(30 - Canvas::textWidth(s, 2) / 2, 15 - Canvas::textHeight(s, 2) / 2, s, 1, 2);
+        CHECK(sameImage(a, b) && countPixels(a, 1) > 0);
+    }
+    // every datum against its hand-placed equivalent, transparent and opaque
+    const Datum all[] = {Datum::TopLeft, Datum::TopCenter, Datum::TopRight,
+                         Datum::MiddleLeft, Datum::MiddleCenter, Datum::MiddleRight,
+                         Datum::BottomLeft, Datum::BottomCenter, Datum::BottomRight};
+    for (int i = 0; i < 9; i++)
+    {
+        const char *s = "Ag";
+        const int w = Canvas::textWidth(s), h = Canvas::textHeight(s);
+        const int x = 30 - ((i % 3) == 1 ? w / 2 : (i % 3) == 2 ? w : 0);
+        const int y = 15 - ((i / 3) == 1 ? h / 2 : (i / 3) == 2 ? h : 0);
+        Guarded ga(60, 30), gb(60, 30);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        const int ea = a.drawTextAlignedOpaque(30, 15, all[i], s, 1, 2);
+        const int eb = b.drawTextOpaque(x, y, s, 1, 2);
+        CHECK(sameImage(a, b) && ea == eb);
+    }
+    // TopRight: the text's box ends at x (last column x - 1)
+    {
+        Guarded g(40, 10);
+        Canvas c = g.canvas();
+        c.drawTextAligned(30, 0, Datum::TopRight, "AB", 1);
+        CHECK(Canvas::textWidth("AB") == 11);
+        CHECK(c.drawTextAlignedOpaque(30, 0, Datum::TopRight, "AB", 1, 2) == 31); // box starts at 19
+        CHECK(c.getPixel(18, 0) == 0 && c.getPixel(19, 0) != 0 && c.getPixel(29, 0) != 0);
+    }
+    // multi-line: each line centred on its own
+    {
+        Guarded ga(60, 30), gb(60, 30);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        a.drawTextAligned(30, 0, Datum::TopCenter, "I\nWWW", 1);
+        b.drawText(30 - Canvas::textWidth("I") / 2, 0, "I", 1);
+        b.drawText(30 - Canvas::textWidth("WWW") / 2, Canvas::lineHeight(), "WWW", 1);
+        CHECK(sameImage(a, b));
+    }
+    // works with a custom font, and stays clipped
+    {
+        Guarded g(20, 12);
+        Canvas c = g.canvas();
+        c.drawTextAligned(10, 6, Datum::MiddleCenter, "-.", 1, 1, &kTiny);
+        CHECK(countPixels(c, 1) == 7);
+        c.drawTextAlignedOpaque(0, 0, Datum::BottomRight, "WWWW\nWW", 1, 2, 3);
+        c.drawTextAligned(20, 12, Datum::TopLeft, "WWW", 1, 3);
+        CHECK(g.borderIntact());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Polygons
+
+// Independent inside test for pixel (px, py): count the edges crossing row py
+// (half-open in y) to the left of px. onEdge: a crossing lands exactly on px.
+static bool refInside(const Point *p, int n, int px, int py, FillRule rule, bool &onEdge)
+{
+    int wind = 0, count = 0;
+    onEdge = false;
+    for (int i = 0; i < n; i++)
+    {
+        const Point a = p[i], b = p[(i + 1) % n];
+        if (a.y == b.y || py < std::min(a.y, b.y) || py >= std::max(a.y, b.y))
+            continue;
+        // crossing x = a.x + (b.x - a.x) * (py - a.y) / (b.y - a.y); compare with px exactly
+        long long den = b.y - a.y, num = (long long)a.x * den + (long long)(b.x - a.x) * (py - a.y);
+        if (den < 0)
+        {
+            den = -den;
+            num = -num;
+        }
+        if (num == (long long)px * den)
+            onEdge = true;
+        if (num < (long long)px * den)
+        {
+            wind += b.y > a.y ? 1 : -1;
+            count++;
+        }
+    }
+    return rule == FillRule::NonZero ? wind != 0 : (count & 1);
+}
+
+// The fill must contain every pixel strictly inside, and nothing but inside pixels,
+// boundary pixels and its own outline.
+static bool fillMatchesReference(const Point *p, int n, FillRule rule, int W, int H)
+{
+    Guarded gf(W, H), go(W, H);
+    Canvas f = gf.canvas(), o = go.canvas();
+    f.fillPolygon(p, n, 1, rule);
+    o.drawPolygon(p, n, 1);
+    for (int y = 0; y < H; y++)
+    {
+        for (int x = 0; x < W; x++)
+        {
+            bool onEdge;
+            const bool in = refInside(p, n, x, y, rule, onEdge);
+            const bool filled = f.getPixel(x, y) == 1;
+            if (in && !onEdge && !filled)
+                return false;
+            if (filled && !in && !onEdge && o.getPixel(x, y) != 1)
+                return false;
+            if (o.getPixel(x, y) == 1 && !filled) // fill covers its outline
+                return false;
+        }
+    }
+    return gf.borderIntact();
+}
+
+static void testPolygons()
+{
+    // square: exactly the rect, outline and fill
+    {
+        const Point sq[] = {{2, 3}, {11, 3}, {11, 12}, {2, 12}};
+        Guarded ga(20, 20), gb(20, 20);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        a.fillPolygon(sq, 4, 1);
+        b.fillRect(Rect{2, 3, 10, 10}, 1);
+        CHECK(sameImage(a, b));
+        a.clear(0);
+        b.clear(0);
+        a.drawPolygon(sq, 4, 1);
+        b.drawRect(Rect{2, 3, 10, 10}, 1);
+        CHECK(sameImage(a, b));
+    }
+
+    // three points: same outline as drawTriangle
+    {
+        const Point tri[] = {{3, 2}, {27, 9}, {10, 25}};
+        Guarded ga(30, 30), gb(30, 30);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        a.drawPolygon(tri, 3, 1);
+        b.drawTriangle(3, 2, 27, 9, 10, 25, 1);
+        CHECK(sameImage(a, b));
+        CHECK(fillMatchesReference(tri, 3, FillRule::NonZero, 30, 30));
+    }
+
+    // concave arrow, collinear points and horizontal edges
+    {
+        const Point arrow[] = {{2, 10}, {15, 2}, {15, 7}, {28, 7}, {28, 13}, {15, 13}, {15, 18}};
+        CHECK(fillMatchesReference(arrow, 7, FillRule::NonZero, 30, 20));
+        Guarded g(30, 20);
+        Canvas c = g.canvas();
+        c.fillPolygon(arrow, 7, 1);
+        CHECK(c.getPixel(20, 10) == 1 && c.getPixel(20, 4) == 0 && c.getPixel(20, 16) == 0); // shaft only
+
+        const Point comb[] = {{0, 0}, {4, 0}, {4, 8}, {8, 8}, {8, 0}, {12, 0}, {12, 8}, {16, 8}, {16, 0}, {20, 0}, {20, 12}, {0, 12}, {0, 6}};
+        CHECK(fillMatchesReference(comb, 13, FillRule::NonZero, 24, 16));
+        CHECK(fillMatchesReference(comb, 13, FillRule::EvenOdd, 24, 16));
+    }
+
+    // pentagram: the rules differ only in the centre pentagon
+    {
+        const Point star[] = {{20, 2}, {31, 36}, {2, 15}, {38, 15}, {9, 36}};
+        Guarded ga(40, 40), gb(40, 40);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        a.fillPolygon(star, 5, 1, FillRule::NonZero);
+        b.fillPolygon(star, 5, 1, FillRule::EvenOdd);
+        CHECK(a.getPixel(20, 22) == 1 && b.getPixel(20, 22) == 0);
+        CHECK(a.getPixel(20, 8) == 1 && b.getPixel(20, 8) == 1); // a point of the star
+        CHECK(countPixels(a, 1) > countPixels(b, 1));
+        CHECK(fillMatchesReference(star, 5, FillRule::NonZero, 40, 40));
+        CHECK(fillMatchesReference(star, 5, FillRule::EvenOdd, 40, 40));
+    }
+
+    // random polygons, self-crossing ones included, with points off the canvas
+    {
+        uint32_t seed = 12345;
+        auto rnd = [&seed](int lo, int hi) {
+            seed = seed * 1103515245u + 12345u;
+            return lo + (int)((seed >> 16) % (uint32_t)(hi - lo + 1));
+        };
+        bool ok = true;
+        for (int t = 0; t < 300; t++)
+        {
+            Point p[14];
+            const int n = rnd(3, 14);
+            for (int i = 0; i < n; i++)
+                p[i] = Point{(int16_t)rnd(-8, 48), (int16_t)rnd(-8, 38)};
+            const FillRule rule = (t & 1) ? FillRule::EvenOdd : FillRule::NonZero;
+            ok = ok && fillMatchesReference(p, n, rule, 40, 30);
+        }
+        CHECK(ok);
+    }
+
+    // clipping: a clipped fill is the unclipped fill cut to the clip
+    {
+        const Point big[] = {{-30, 5}, {25, -40}, {70, 20}, {20, 70}};
+        Guarded ga(40, 30), gb(40, 30);
+        Canvas a = ga.canvas(), b = gb.canvas();
+        a.fillPolygon(big, 4, 1);
+        b.setClip(Rect{5, 6, 20, 10});
+        b.fillPolygon(big, 4, 1);
+        bool same = true;
+        for (int y = 0; y < 30; y++)
+            for (int x = 0; x < 40; x++)
+                same = same && b.getPixel(x, y) == (Rect{5, 6, 20, 10}.contains(x, y) ? a.getPixel(x, y) : 0);
+        CHECK(same && ga.borderIntact() && gb.borderIntact());
+
+        const Point far[] = {{-30000, -30000}, {30000, -29000}, {29000, 30000}};
+        a.fillPolygon(far, 3, 2);
+        a.drawPolygon(far, 3, 3);
+        CHECK(ga.borderIntact());
+    }
+
+    // degenerate input
+    {
+        Guarded g(20, 20);
+        Canvas c = g.canvas();
+        const Point one[] = {{5, 6}}, two[] = {{1, 1}, {15, 9}}, flat[] = {{2, 4}, {9, 4}, {16, 4}};
+        c.fillPolygon(nullptr, 3, 1);
+        c.drawPolygon(nullptr, 3, 1);
+        c.fillPolygon(one, 0, 1);
+        CHECK(countPixels(c, 1) == 0);
+        c.fillPolygon(one, 1, 1);
+        CHECK(countPixels(c, 1) == 1 && c.getPixel(5, 6) == 1);
+
+        Guarded g2(20, 20);
+        Canvas d = g2.canvas();
+        c.clear(0);
+        c.fillPolygon(two, 2, 1);
+        d.drawLine(1, 1, 15, 9, 1);
+        CHECK(sameImage(c, d));
+
+        c.clear(0);
+        c.fillPolygon(flat, 3, 1); // zero area: just the line
+        CHECK(countPixels(c, 1) == 15);
+    }
+}
+
 int main()
 {
     testTypes();
@@ -691,6 +1110,11 @@ int main()
     testPartialRedraw();
     testDials();
     testCompassPartial();
+    testShapesExtra();
+    testGradients();
+    testBitmaps();
+    testAlignedText();
+    testPolygons();
 
     printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

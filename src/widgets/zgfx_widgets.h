@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../primitives/zgfx_canvas.h"
+#include "../primitives/zgfx_primitives.h"
 #include "../zgfx_dirty.h"
 
 namespace zgfx
