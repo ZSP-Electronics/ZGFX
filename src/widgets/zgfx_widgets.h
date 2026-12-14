@@ -1,7 +1,7 @@
 #pragma once
 
-#include "zgfx_canvas.h"
-#include "zgfx_dirty.h"
+#include "../primitives/zgfx_canvas.h"
+#include "../zgfx_dirty.h"
 
 namespace zgfx
 {
@@ -68,6 +68,7 @@ namespace zgfx
         void setText(const char *s); // redraws only if the text changed
         const char *text() const { return _text; }
         void setColors(color_t fg, color_t bg);
+        void setFont(const GFXfont *font); // nullptr = built-in 5x7
 
         void draw(Canvas &c) override;
 
@@ -76,6 +77,7 @@ namespace zgfx
         color_t _fg;
         color_t _bg;
         int _scale;
+        const GFXfont *_font = nullptr;
     };
 
     class Button : public Widget
@@ -94,6 +96,7 @@ namespace zgfx
         }
         void setColors(color_t fg, color_t face, color_t facePressed, color_t border);
         void setScale(int scale);
+        void setFont(const GFXfont *font); // nullptr = built-in 5x7
         bool pressed() const { return _pressed; }
 
         void draw(Canvas &c) override;
@@ -106,6 +109,7 @@ namespace zgfx
         color_t _facePressed = rgb(80, 110, 190);
         color_t _border = colors::LightGray;
         int _scale = 2;
+        const GFXfont *_font = nullptr;
         bool _pressed = false;
         Callback _cb = nullptr;
         void *_user = nullptr;

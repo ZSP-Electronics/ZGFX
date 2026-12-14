@@ -78,10 +78,18 @@ namespace zgfx
         invalidate();
     }
 
+    void Label::setFont(const GFXfont *font)
+    {
+        if (font == _font)
+            return;
+        _font = font;
+        invalidate();
+    }
+
     void Label::draw(Canvas &c)
     {
         c.fillRect(_bounds, _bg); // cover the whole box, then the text on top
-        c.drawText(_bounds.x, _bounds.y, _text, _fg, _scale);
+        c.drawText(_bounds.x, _bounds.y, _text, _fg, _scale, _font);
     }
 
     // ------------------------------------------------------------------ Button
@@ -112,16 +120,24 @@ namespace zgfx
         invalidate();
     }
 
+    void Button::setFont(const GFXfont *font)
+    {
+        if (font == _font)
+            return;
+        _font = font;
+        invalidate();
+    }
+
     void Button::draw(Canvas &c)
     {
         c.fillRoundRect(_bounds, 6, _pressed ? _facePressed : _face);
         c.drawRoundRect(_bounds, 6, _border);
 
-        int tw = Canvas::textWidth(_text, _scale);
-        int th = Canvas::textHeight(_text, _scale);
+        int tw = Canvas::textWidth(_text, _scale, _font);
+        int th = Canvas::textHeight(_text, _scale, _font);
         int tx = _bounds.x + (_bounds.w - tw) / 2;
         int ty = _bounds.y + (_bounds.h - th) / 2;
-        c.drawText(tx, ty, _text, _fg, _scale);
+        c.drawText(tx, ty, _text, _fg, _scale, _font);
     }
 
     bool Button::onTouch(const TouchEvent &e)
@@ -275,7 +291,7 @@ namespace zgfx
             c.drawLine(x0, y0, x1, y1, colors::LightGray);
         }
 
-        // Cardinal letters (5x7 cells, centred on their bearing).
+        // Cardinal letters (built-in 5x7 font, centred on their bearing).
         static const char letters[4] = {'N', 'E', 'S', 'W'};
         for (int i = 0; i < 4; i++)
         {

@@ -1,4 +1,5 @@
 #include "zgfx_canvas.h"
+#include "../fonts/zgfx_font5x7.h"
 #include <string.h>
 
 namespace zgfx
@@ -354,93 +355,170 @@ namespace zgfx
     // ------------------------------------------------------------------
     // Text
     // ------------------------------------------------------------------
-    void Canvas::drawGlyph(int x, int y, char ch, color_t fg, color_t bg, bool opaque, int scale)
+    namespace
     {
-        if (opaque)
-            fillRect(Rect{(int16_t)x, (int16_t)y, (int16_t)(FONT_CELL_W * scale), (int16_t)(FONT_CELL_H * scale)}, bg);
+        const GFXfont *pickFont(const GFXfont *f) { return f ? f : &zgfx_Font5x7; }
 
-        const uint8_t *g = font5x7Glyph(ch);
-        for (int col = 0; col < FONT_COLS; col++)
+        // Glyph for ch, '?' if the font lacks ch, nullptr if it lacks that too.
+        const GFXglyph *glyphFor(const GFXfont *f, char ch)
         {
-            // merge vertical runs of lit pixels into one rectangle
-            int row = 0;
-            while (row < FONT_ROWS)
+            unsigned c = (unsigned char)ch;
+            if (c < f->first || c > f->last)
             {
-                if (!(g[col] & (1 << row)))
+                c = '?';
+                if (c < f->first || c > f->last)
+                    return nullptr;
+            }
+            return &f->glyph[c - f->first];
+        }
+
+        // GFXfont has no ascent/descent fields: take them from the glyph boxes.
+        struct FontMetrics
+        {
+            int ascent;  // pixels above the baseline
+            int descent; // pixels below it
+        };
+
+        FontMetrics metrics(const GFXfont *f)
+        {
+            FontMetrics m{0, 0};
+            for (unsigned i = 0; i <= (unsigned)(f->last - f->first); i++)
+            {
+                const GFXglyph &g = f->glyph[i];
+                if (!g.width || !g.height)
+                    continue;
+                m.ascent = (int)imax(m.ascent, -g.yOffset);
+                m.descent = (int)imax(m.descent, g.yOffset + g.height);
+            }
+            return m;
+        }
+
+        inline bool bitAt(const uint8_t *bm, uint32_t i) { return bm[i >> 3] & (0x80 >> (i & 7)); }
+
+        // Sum of advances up to the end of the line (for the opaque background).
+        int lineAdvance(const GFXfont *f, const char *s)
+        {
+            int w = 0;
+            for (; *s && *s != '\n'; s++)
+            {
+                const GFXglyph *g = glyphFor(f, *s);
+                if (g)
+                    w += g->xAdvance;
+            }
+            return w;
+        }
+    }
+
+    void Canvas::drawGlyph(int x, int baseline, const GFXfont *font, const GFXglyph *g, color_t fg, int scale)
+    {
+        const uint8_t *bm = font->bitmap + g->bitmapOffset;
+        const int x0 = x + g->xOffset * scale;
+        const int y0 = baseline + g->yOffset * scale;
+        uint32_t bit = 0;
+        for (int row = 0; row < g->height; row++, bit += g->width)
+        {
+            // merge horizontal runs of lit pixels into one rectangle
+            int col = 0;
+            while (col < g->width)
+            {
+                if (!bitAt(bm, bit + col))
                 {
-                    row++;
+                    col++;
                     continue;
                 }
                 int run = 1;
-                while (row + run < FONT_ROWS && (g[col] & (1 << (row + run))))
+                while (col + run < g->width && bitAt(bm, bit + col + run))
                     run++;
-                fillRect(Rect{(int16_t)(x + col * scale), (int16_t)(y + row * scale), (int16_t)scale, (int16_t)(run * scale)}, fg);
-                row += run;
+                fillRect(Rect{(int16_t)(x0 + col * scale), (int16_t)(y0 + row * scale), (int16_t)(run * scale), (int16_t)scale}, fg);
+                col += run;
             }
         }
     }
 
-    int Canvas::drawTextImpl(int x, int y, const char *s, color_t fg, color_t bg, bool opaque, int scale)
+    int Canvas::drawTextImpl(int x, int y, const char *s, color_t fg, color_t bg, bool opaque, int scale, const GFXfont *font)
     {
         if (!s || scale < 1)
             return x;
+        const GFXfont *f = pickFont(font);
+        const int ascent = metrics(f).ascent * scale;
+        const int lineH = f->yAdvance * scale;
+
         int cx = x;
+        bool lineStart = true;
         for (; *s; s++)
         {
             if (*s == '\n')
             {
                 cx = x;
-                y += FONT_CELL_H * scale;
+                y += lineH;
+                lineStart = true;
                 continue;
             }
-            drawGlyph(cx, y, *s, fg, bg, opaque, scale);
-            cx += FONT_CELL_W * scale;
+            if (opaque && lineStart)
+                fillRect(Rect{(int16_t)x, (int16_t)y, (int16_t)(lineAdvance(f, s) * scale), (int16_t)lineH}, bg);
+            lineStart = false;
+
+            const GFXglyph *g = glyphFor(f, *s);
+            if (!g)
+                continue;
+            drawGlyph(cx, y + ascent, f, g, fg, scale);
+            cx += g->xAdvance * scale;
         }
         return cx;
     }
 
-    int Canvas::drawText(int x, int y, const char *s, color_t fg, int scale)
+    int Canvas::drawText(int x, int y, const char *s, color_t fg, int scale, const GFXfont *font)
     {
-        return drawTextImpl(x, y, s, fg, 0, false, scale);
+        return drawTextImpl(x, y, s, fg, 0, false, scale, font);
     }
 
-    int Canvas::drawTextOpaque(int x, int y, const char *s, color_t fg, color_t bg, int scale)
+    int Canvas::drawTextOpaque(int x, int y, const char *s, color_t fg, color_t bg, int scale, const GFXfont *font)
     {
-        return drawTextImpl(x, y, s, fg, bg, true, scale);
+        return drawTextImpl(x, y, s, fg, bg, true, scale, font);
     }
 
-    int Canvas::textWidth(const char *s, int scale)
+    int Canvas::textWidth(const char *s, int scale, const GFXfont *font)
     {
         if (!s || scale < 1)
             return 0;
-        int best = 0, n = 0;
+        const GFXfont *f = pickFont(font);
+        int best = 0, cx = 0, ink = 0; // ink: right edge of the last glyph on this line
         for (;; s++)
         {
             if (*s == '\n' || *s == '\0')
             {
-                best = (int)imax(best, n ? n * FONT_CELL_W * scale - scale : 0); // no gap after the last glyph
-                n = 0;
+                best = (int)imax(best, ink);
+                cx = ink = 0;
                 if (*s == '\0')
                     break;
+                continue;
             }
-            else
-            {
-                n++;
-            }
+            const GFXglyph *g = glyphFor(f, *s);
+            if (!g)
+                continue;
+            ink = cx + g->xOffset + g->width;
+            cx += g->xAdvance;
         }
-        return best;
+        return best * scale;
     }
 
-    int Canvas::textHeight(const char *s, int scale)
+    int Canvas::textHeight(const char *s, int scale, const GFXfont *font)
     {
         if (!s || !*s || scale < 1)
             return 0;
+        const GFXfont *f = pickFont(font);
         int lines = 1;
         for (; *s; s++)
         {
             if (*s == '\n')
                 lines++;
         }
-        return lines * FONT_CELL_H * scale - scale;
+        const FontMetrics m = metrics(f);
+        return ((lines - 1) * f->yAdvance + m.ascent + m.descent) * scale;
+    }
+
+    int Canvas::lineHeight(int scale, const GFXfont *font)
+    {
+        return scale < 1 ? 0 : pickFont(font)->yAdvance * scale;
     }
 }

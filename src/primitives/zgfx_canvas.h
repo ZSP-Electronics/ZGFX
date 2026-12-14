@@ -1,7 +1,7 @@
 #pragma once
 
-#include "zgfx_types.h"
-#include "zgfx_font.h"
+#include "../zgfx_types.h"
+#include "../fonts/gfxfont.h"
 
 namespace zgfx
 {
@@ -72,16 +72,24 @@ namespace zgfx
         // Raw RGB565 pixels, srcStride in pixels (0 = srcW).
         void blitPixels(const color_t *src, int16_t srcW, int16_t srcH, Point dst, int32_t srcStride = 0);
 
-        // ---- text (built-in 5x7 font, integer scale, no anti-aliasing) ----
-        // Returns the x just past the last character drawn. '\n' starts a new line at x.
+        // ---- text ---------------------------------------------------------
+        // Fonts are Adafruit GFX / TFT_eSPI style GFXfont headers (see fonts/gfxfont.h);
+        // nullptr means the built-in 5x7 font. `scale` is an integer zoom, no anti-aliasing.
+        //
+        // (x, y) is the top-left of the first line, for every font: the baseline sits
+        // the font's ascent below y. '\n' starts a new line at x, one yAdvance down.
+        // Characters the font lacks draw as '?' (or are skipped if it lacks that too).
+        //
+        // Returns the x just past the last character drawn.
         // Transparent: only the glyph's lit pixels are written.
-        int drawText(int x, int y, const char *s, color_t fg, int scale = 1);
-        // Opaque: also fills each character cell with bg. Faster and flicker-free for
-        // text that changes, because nothing is drawn twice.
-        int drawTextOpaque(int x, int y, const char *s, color_t fg, color_t bg, int scale = 1);
+        int drawText(int x, int y, const char *s, color_t fg, int scale = 1, const GFXfont *font = nullptr);
+        // Opaque: first fills each line's box (its advance width x the line height) with
+        // bg. Faster and flicker-free for text that changes, because nothing is drawn twice.
+        int drawTextOpaque(int x, int y, const char *s, color_t fg, color_t bg, int scale = 1, const GFXfont *font = nullptr);
 
-        static int textWidth(const char *s, int scale = 1);  // widest line
-        static int textHeight(const char *s, int scale = 1); // lines * line height
+        static int textWidth(const char *s, int scale = 1, const GFXfont *font = nullptr);  // widest line: from x to the end of its last glyph
+        static int textHeight(const char *s, int scale = 1, const GFXfont *font = nullptr); // top of line 1 to lowest descender
+        static int lineHeight(int scale = 1, const GFXfont *font = nullptr);                // the font's yAdvance
 
     private:
         color_t *_px = nullptr;
@@ -93,7 +101,7 @@ namespace zgfx
         void hspan(int x, int y, int w, color_t c); // already-valid y, clips x
         void blitRaw(const color_t *src, int32_t srcStride, int16_t srcW, int16_t srcH,
                      const Rect &srcRect, Point dst, bool keyed, color_t key);
-        int drawTextImpl(int x, int y, const char *s, color_t fg, color_t bg, bool opaque, int scale);
-        void drawGlyph(int x, int y, char ch, color_t fg, color_t bg, bool opaque, int scale);
+        int drawTextImpl(int x, int y, const char *s, color_t fg, color_t bg, bool opaque, int scale, const GFXfont *font);
+        void drawGlyph(int x, int baseline, const GFXfont *font, const GFXglyph *g, color_t fg, int scale);
     };
 }

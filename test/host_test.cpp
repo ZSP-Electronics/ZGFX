@@ -1,5 +1,5 @@
 // Host-side test for zgfx. No framework, no firmware:
-//   g++ -std=c++11 -Wall -Wextra -I src src/*.cpp test/host_test.cpp -o zgfx_test && ./zgfx_test
+//   g++ -std=c++11 -Wall -Wextra -I src src/*.cpp src/*/*.cpp test/host_test.cpp -o zgfx_test && ./zgfx_test
 //
 // Not part of the PlatformIO build (the library's srcDir is src/).
 
@@ -221,9 +221,10 @@ static void testText()
     CHECK(Canvas::textWidth("AB") == 11);
     CHECK(Canvas::textWidth("AB", 2) == 22);
     CHECK(Canvas::textWidth("A\nABC") == 17); // widest line
-    CHECK(Canvas::textHeight("A") == 7);
-    CHECK(Canvas::textHeight("A\nB") == 15);
-    CHECK(Canvas::textHeight("A", 2) == 14);
+    CHECK(Canvas::textHeight("A") == 8); // 7 above the baseline + 1 descender row
+    CHECK(Canvas::textHeight("A\nB") == 16);
+    CHECK(Canvas::textHeight("A", 2) == 16);
+    CHECK(Canvas::lineHeight() == 8 && Canvas::lineHeight(3) == 24);
 
     Guarded g(40, 20);
     Canvas c = g.canvas();
@@ -261,6 +262,54 @@ static void testText()
     c.clear(0);
     c.drawText(0, 0, "\x01\x7f\xff", 1, 1);
     CHECK(countPixels(c, 1) > 0 && g.borderIntact());
+
+    // descenders: 'g' reaches the 8th row, below the baseline
+    c.clear(0);
+    c.drawText(0, 0, "g", 1, 1);
+    bool desc = false;
+    for (int x = 0; x < 5; x++)
+        desc = desc || c.getPixel(x, 7) == 1;
+    CHECK(desc);
+}
+
+// A tiny hand-made proportional font in GFXfont format, two glyphs with different
+// advances: '-' is a 3x1 dash, '.' is a 1x4 bar reaching one row below the baseline.
+static const uint8_t kTinyBitmap[] = {0xE0, 0xF0};
+static const GFXglyph kTinyGlyphs[] = {
+    {0, 3, 1, 4, 0, -2}, // '-'  3x1, two rows above the baseline
+    {1, 1, 4, 2, 0, -3}, // '.'  1x4, rows -3..0
+};
+static const GFXfont kTiny = {(uint8_t *)kTinyBitmap, (GFXglyph *)kTinyGlyphs, '-', '-' + 1, 6};
+
+static void testCustomFont()
+{
+    // metrics come from the glyph boxes: ascent 3, descent 1
+    CHECK(Canvas::textHeight("-", 1, &kTiny) == 4);
+    CHECK(Canvas::textHeight("-\n-", 1, &kTiny) == 10);
+    CHECK(Canvas::lineHeight(2, &kTiny) == 12);
+    CHECK(Canvas::textWidth("-", 1, &kTiny) == 3);
+    CHECK(Canvas::textWidth("-.", 1, &kTiny) == 5); // advance 4, then 1 px wide
+    CHECK(Canvas::textWidth("-.", 2, &kTiny) == 10);
+
+    Guarded g(20, 12);
+    Canvas c = g.canvas();
+    int end = c.drawText(1, 1, "-.", 1, 1, &kTiny);
+    CHECK(end == 1 + 4 + 2);
+    // y is the line top; baseline = y + ascent = 4. '-' is on row 4-2 = 2.
+    CHECK(c.getPixel(1, 2) == 1 && c.getPixel(3, 2) == 1 && c.getPixel(4, 2) == 0);
+    CHECK(c.getPixel(1, 1) == 0 && c.getPixel(1, 3) == 0);
+    // '.' (the bar) at x 1+4, rows 1..4
+    CHECK(c.getPixel(5, 1) == 1 && c.getPixel(5, 4) == 1 && c.getPixel(5, 0) == 0 && c.getPixel(5, 5) == 0);
+    CHECK(countPixels(c, 1) == 3 + 4);
+
+    // characters outside first..last, and no '?' in the font: skipped
+    c.clear(0);
+    CHECK(c.drawText(0, 0, "A", 1, 1, &kTiny) == 0 && countPixels(c, 1) == 0);
+
+    // opaque fills advance x line height per line
+    c.clear(0);
+    c.drawTextOpaque(0, 0, "-.", 1, 2, 1, &kTiny);
+    CHECK(countPixels(c, 1) + countPixels(c, 2) == 6 * 6 && g.borderIntact());
 }
 
 static void testDirty()
@@ -633,6 +682,7 @@ int main()
     testClipAndSub();
     testBlit();
     testText();
+    testCustomFont();
     testDirty();
     testTouch();
     testDoubleBuffering(0);

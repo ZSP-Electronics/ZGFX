@@ -2,7 +2,7 @@
 
 // zgfx -- RGB565 drawing + widgets. Include this one header.
 #include "zgfx_types.h"
-#include "zgfx_font.h"
-#include "zgfx_canvas.h"
+#include "fonts/gfxfont.h"
+#include "primitives/zgfx_canvas.h"
 #include "zgfx_dirty.h"
-#include "zgfx_widgets.h"
+#include "widgets/zgfx_widgets.h"

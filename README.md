@@ -16,13 +16,14 @@ use `symlink://C:/path/to/ZGFX` instead.
 
 ## Pieces
 
-| File | What |
+| File (under `src/`) | What |
 |---|---|
 | `zgfx_types.h` | `color_t` (RGB565), `rgb()`, `Point`, `Rect`, `TouchEvent` |
-| `zgfx_canvas.h/.cpp` | `Canvas`: a non-owning view of a pixel buffer and every primitive |
-| `zgfx_font.*` | built-in 5x7 font (ASCII 32..126), integer scale, no anti-aliasing |
+| `primitives/zgfx_canvas.*` | `Canvas`: a non-owning view of a pixel buffer and every primitive |
+| `fonts/gfxfont.h` | `GFXfont` / `GFXglyph`: the Adafruit GFX / TFT_eSPI font format |
+| `fonts/zgfx_font5x7.h` | built-in 5x7 font (ASCII 32..126) as a header-only `GFXfont` |
 | `zgfx_dirty.*` | `DirtyTracker`: redraw set for a double-buffered display |
-| `zgfx_widgets.*` | `Widget`, `Label`, `Button`, `ProgressBar`, `Compass`, `Horizon`, and `Screen` (draw order, touch routing, rendering) |
+| `widgets/zgfx_widgets.*` | `Widget`, `Label`, `Button`, `ProgressBar`, `Compass`, `Horizon`, and `Screen` (draw order, touch routing, rendering) |
 
 ## Canvas
 
@@ -38,6 +39,24 @@ zgfx::Canvas tile = fb.sub({0, 0, 64, 64});     // shares the memory, own origin
 ```
 
 Everything is clipped to the canvas and to `setClip()`, so callers never bounds-check.
+
+## Fonts
+
+Fonts use the Adafruit GFX `GFXfont` format (the one TFT_eSPI, LovyanGFX and the online
+font converters also use), so a font is a single header with no `.cpp`. Drop in any
+Adafruit-style font header and pass its address; `nullptr` means the built-in 5x7 font:
+
+```cpp
+#include "FreeSans9pt7b.h"                       // from Adafruit_GFX/Fonts, TFT_eSPI, ...
+fb.drawText(10, 10, "Hello", zgfx::colors::White, 1, &FreeSans9pt7b);
+label.setFont(&FreeSans9pt7b);                   // Label and Button take one too
+```
+
+For every font, `(x, y)` is the top-left of the first line (the baseline is placed the
+font's ascent below it), so swapping fonts doesn't move text off its box. Fonts are read
+directly from memory, so on AVR, where `PROGMEM` data needs `pgm_read_*`, they won't work.
+`fonts/gfxfont.h` uses the same include guard as Adafruit_GFX's and TFT_eSPI's
+`gfxfont.h`, so ZGFX can be built alongside either.
 Writes are cheap, reads are not (the frame buffer is in PSRAM): only `getPixel()` and the
 source side of a keyed blit read.
 
@@ -70,7 +89,7 @@ calls `invalidate()`. Touch goes to the topmost widget under a finger on `Down`;
 No firmware needed:
 
 ```
-g++ -std=c++11 -Wall -Wextra -fsanitize=address,undefined -I src src/*.cpp test/host_test.cpp -o zgfx_test && ./zgfx_test
+g++ -std=c++11 -Wall -Wextra -fsanitize=address,undefined -I src src/*.cpp src/*/*.cpp test/host_test.cpp -o zgfx_test && ./zgfx_test
 ```
 
 It draws into canary-guarded buffers (catches out-of-bounds writes), checks primitives and
@@ -79,4 +98,4 @@ buffer against a from-scratch render after every frame.
 
 ## Credits
 
-`src/zgfx_font.cpp` is the classic 5x7 table from Adafruit_GFX (BSD).
+`src/fonts/zgfx_font5x7.h` is the classic 5x7 table from Adafruit_GFX (BSD), converted to `GFXfont`.
