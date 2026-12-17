@@ -1,7 +1,7 @@
 {
   "name": "ZGFX",
-  "version": "2.0.0",
-  "description": "Small RGB565 drawing library: primitives, polygons, GFXfont text, dirty-rect tracking, display widgets and touch controls. Pure C++11, no dependencies, no heap.",
+  "version": "2.1.0",
+  "description": "Small RGB565 drawing library: primitives, polygons, gradient fills, GFXfont text, dirty-rect tracking, display widgets and touch controls. Pure C++11, no dependencies, no heap.",
   "keywords": ["graphics", "rgb565", "framebuffer", "widgets", "gui"],
   "repository": { "type": "git", "url": "https://github.com/ZSP-Electronics/ZGFX.git" },
   "authors": [{ "name": "Zachary Pina", "maintainer": true }],

@@ -8,7 +8,7 @@ Small RGB565 drawing library for a framebuffer display. Pure C++11: only `<stdin
 
 ```ini
 lib_deps =
-    https://github.com/ZSP-Electronics/ZGFX.git#v2.0.0
+    https://github.com/ZSP-Electronics/ZGFX.git#v2.1.0
 ```
 
 Pin a tag so a project keeps the version it was tested with. While editing ZGFX itself,
