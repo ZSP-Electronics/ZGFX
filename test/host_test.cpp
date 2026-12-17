@@ -821,6 +821,194 @@ static void testGradients()
     CHECK(g.borderIntact());
 }
 
+// ---- Gradient fills -------------------------------------------------------
+static uint32_t g_rng = 99;
+static int rndi(int a, int b)
+{
+    g_rng = g_rng * 1103515245u + 12345u;
+    return a + (int)((g_rng >> 8) % (uint32_t)(b - a + 1));
+}
+
+// No colour the test gradients produce is 0, so "drawn" means "not 0".
+static color_t rndColor() { return (color_t)(rgb((uint8_t)rndi(8, 255), (uint8_t)rndi(4, 255), (uint8_t)rndi(8, 255))); }
+
+static Gradient rndGradient()
+{
+    Gradient g = rndi(0, 1)
+                     ? Gradient::linear(Point{(int16_t)rndi(-50, 250), (int16_t)rndi(-50, 200)},
+                                        Point{(int16_t)rndi(-50, 250), (int16_t)rndi(-50, 200)}, rndColor(), rndColor())
+                     : Gradient::radial(Point{(int16_t)rndi(-50, 250), (int16_t)rndi(-50, 200)}, rndi(0, 150), rndColor(), rndColor());
+    for (int s = rndi(0, 4); s > 0; s--)
+        g.addStop((uint8_t)rndi(0, 255), rndColor());
+    return g;
+}
+
+// Draws one random shape twice -- solid, then with g -- and checks the gradient
+// covers exactly the solid pixels, each coloured g.at(x, y).
+static bool shadedMatchesSolid(int kind, const Gradient &g, bool clip)
+{
+    const int W = 200, H = 150;
+    Guarded gs(W, H), gg(W, H);
+    Canvas s = gs.canvas(), c = gg.canvas();
+    if (clip)
+    {
+        Rect r{(int16_t)rndi(-20, 150), (int16_t)rndi(-20, 100), (int16_t)rndi(0, 120), (int16_t)rndi(0, 120)};
+        s.setClip(r);
+        c.setClip(r);
+    }
+    int a = rndi(-60, 260), b = rndi(-60, 210), r = rndi(-2, 90);
+    switch (kind)
+    {
+    case 0:
+    {
+        Rect rr{(int16_t)a, (int16_t)b, (int16_t)rndi(-3, 150), (int16_t)rndi(-3, 150)};
+        s.fillRect(rr, colors::White);
+        c.fillRect(rr, g);
+        break;
+    }
+    case 1:
+    {
+        Rect rr{(int16_t)a, (int16_t)b, (int16_t)rndi(-3, 150), (int16_t)rndi(-3, 150)};
+        int rad = rndi(-2, 40);
+        s.fillRoundRect(rr, rad, colors::White);
+        c.fillRoundRect(rr, rad, g);
+        break;
+    }
+    case 2:
+    {
+        int x1 = rndi(-60, 260), y1 = rndi(-60, 210), x2 = rndi(-60, 260), y2 = rndi(-60, 210);
+        s.fillTriangle(a, b, x1, y1, x2, y2, colors::White);
+        c.fillTriangle(a, b, x1, y1, x2, y2, g);
+        break;
+    }
+    case 3:
+        s.fillCircle(a, b, r, colors::White);
+        c.fillCircle(a, b, r, g);
+        break;
+    case 4:
+    {
+        uint8_t q = (uint8_t)rndi(0, 15);
+        s.fillQuarterCircle(a, b, r, q, colors::White);
+        c.fillQuarterCircle(a, b, r, q, g);
+        break;
+    }
+    case 5:
+    {
+        int ry = rndi(-2, 90);
+        s.fillEllipse(a, b, r, ry, colors::White);
+        c.fillEllipse(a, b, r, ry, g);
+        break;
+    }
+    default:
+    {
+        Point p[9];
+        int n = rndi(1, 9);
+        for (int i = 0; i < n; i++)
+            p[i] = Point{(int16_t)rndi(-40, 240), (int16_t)rndi(-40, 190)};
+        FillRule rule = rndi(0, 1) ? FillRule::NonZero : FillRule::EvenOdd;
+        s.fillPolygon(p, n, colors::White, rule);
+        c.fillPolygon(p, n, g, rule);
+        break;
+    }
+    }
+    if (!gs.borderIntact() || !gg.borderIntact())
+        return false;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if (c.getPixel(x, y) != (s.getPixel(x, y) ? g.at(x, y) : 0))
+                return false;
+    return true;
+}
+
+static void testGradientFills()
+{
+    const color_t A = rgb(255, 0, 0), B = rgb(0, 0, 255);
+
+    // linear: exact colours at and beyond the ends, constant across the direction
+    Gradient d = Gradient::linear(Point{10, 10}, Point{50, 50}, A, B);
+    CHECK(d.at(10, 10) == A && d.at(50, 50) == B);
+    CHECK(d.at(0, 0) == A && d.at(-500, 3) == A && d.at(90, 90) == B && d.at(1000, 1000) == B);
+    CHECK(d.at(30, 30) == d.at(40, 20) && d.at(30, 30) == d.at(20, 40)); // same perpendicular
+    CHECK(d.at(30, 30) != A && d.at(30, 30) != B);
+    bool mono = true;
+    for (int t = 11; t <= 50; t++)
+        mono = mono && (d.at(t, t) >> 11) <= (d.at(t - 1, t - 1) >> 11) && (d.at(t, t) & 0x1F) >= (d.at(t - 1, t - 1) & 0x1F);
+    CHECK(mono);
+
+    // the rect helpers fit the gradient to the rect
+    Rect box{5, 7, 30, 12};
+    Gradient h = Gradient::horizontal(box, A, B), v = Gradient::vertical(box, A, B);
+    CHECK(h.at(5, 7) == A && h.at(34, 18) == B && h.at(20, 7) == h.at(20, 18));
+    CHECK(v.at(5, 7) == A && v.at(34, 18) == B && v.at(5, 12) == v.at(34, 12));
+
+    // radial: inner at the centre, outer at and past the radius, round
+    Gradient rg = Gradient::radial(Point{40, 30}, 20, A, B);
+    CHECK(rg.at(40, 30) == A && rg.at(60, 30) == B && rg.at(40, 10) == B && rg.at(100, 100) == B);
+    CHECK(rg.at(50, 30) == rg.at(30, 30) && rg.at(50, 30) == rg.at(40, 40) && rg.at(50, 30) == rg.at(40, 20));
+    CHECK(rg.at(47, 37) == rg.at(33, 23)); // diagonal symmetry
+    CHECK(rg.at(50, 30) != A && rg.at(50, 30) != B && rg.at(59, 30) != B);
+
+    // stops: a middle stop's colour comes out exactly; extra stops are refused
+    Gradient st = Gradient::linear(Point{0, 0}, Point{255, 0}, A, B);
+    CHECK(st.addStop(128, colors::Green));
+    CHECK(st.at(128, 0) == colors::Green && st.at(0, 0) == A && st.at(255, 0) == B);
+    CHECK(st.at(64, 0) == (color_t)((15 << 11) | (32 << 5))); // halfway red -> green, per channel
+    CHECK(st.addStop(40, colors::White) && st.pos[1] == 40 && st.pos[2] == 128); // kept sorted
+    CHECK(st.addStop(200, colors::Black) && st.addStop(200, colors::White));    // equal pos: hard edge
+    CHECK(st.at(200, 0) == colors::White && st.at(199, 0) != colors::White);
+    CHECK(!st.addStop(10, colors::Black) && st.count == Gradient::MAX_STOPS);
+
+    // degenerate geometry
+    Gradient pt = Gradient::linear(Point{5, 5}, Point{5, 5}, A, B);
+    CHECK(pt.at(0, 0) == A && pt.at(99, 99) == A);
+    Gradient r0 = Gradient::radial(Point{5, 5}, 0, A, B);
+    CHECK(r0.at(5, 5) == B && r0.at(9, 9) == B);
+    Gradient one = Gradient::linear(Point{0, 0}, Point{9, 0}, A, B);
+    one.count = 1;
+    CHECK(one.at(5, 0) == A);
+
+    // far-off coordinates don't overflow the arithmetic
+    Gradient far = Gradient::linear(Point{-32000, -32000}, Point{32000, 32000}, A, B);
+    CHECK(far.at(-32000, -32000) == A && far.at(32000, 32000) == B && far.at(0, 0) != A && far.at(0, 0) != B);
+    Gradient farR = Gradient::radial(Point{-32000, 32000}, 32767, A, B);
+    CHECK(farR.at(-32000, 32000) == A && farR.at(767, 32000) == B && farR.at(32000, -32000) == B);
+
+    // a whole-canvas fill draws exactly g.at() everywhere, clipped or not
+    for (int i = 0; i < 40; i++)
+    {
+        Gradient g = rndGradient();
+        Guarded gc(200, 150);
+        Canvas c = gc.canvas();
+        Rect cl{(int16_t)rndi(0, 150), (int16_t)rndi(0, 100), (int16_t)rndi(1, 100), (int16_t)rndi(1, 100)};
+        if (i & 1)
+            c.setClip(cl);
+        c.fillRect(Rect{-10, -10, 220, 170}, g);
+        bool ok = gc.borderIntact();
+        for (int y = 0; y < 150; y++)
+            for (int x = 0; x < 200; x++)
+                ok = ok && c.getPixel(x, y) == ((i & 1) && !c.clip().contains(x, y) ? 0 : g.at(x, y));
+        CHECK(ok);
+    }
+
+    // every shape: the same pixels as its solid fill, each coloured g.at()
+    for (int kind = 0; kind <= 6; kind++)
+    {
+        int bad = 0;
+        for (int i = 0; i < 150; i++)
+            if (!shadedMatchesSolid(kind, rndGradient(), i & 1))
+                bad++;
+        if (bad)
+            printf("  shape kind %d: %d mismatches\n", kind, bad);
+        CHECK(bad == 0);
+    }
+
+    // a null canvas ignores gradient fills
+    Canvas none;
+    none.fillCircle(5, 5, 5, rg);
+    none.fillPolygon(nullptr, 3, rg);
+    CHECK(!none.valid());
+}
+
 static void testBitmaps()
 {
     Guarded g(20, 10);
@@ -1489,6 +1677,7 @@ int main()
     testCompassPartial();
     testShapesExtra();
     testGradients();
+    testGradientFills();
     testBitmaps();
     testAlignedText();
     testPolygons();

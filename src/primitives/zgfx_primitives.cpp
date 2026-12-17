@@ -108,7 +108,452 @@ namespace zgfx
 
         int64_t floorDiv(int64_t num, int64_t den) { return num >= 0 ? num / den : -((-num + den - 1) / den); }
         int64_t ceilDiv(int64_t num, int64_t den) { return -floorDiv(-num, den); }
+
+        // ---- Shape rows ----------------------------------------------------
+        // Each filled shape is worked out once here, as horizontal spans handed to
+        // `span(x, y, w)`; the solid and gradient fills differ only in that callback.
+        // Spans may have w <= 0 or lie outside the clip: the callback clips.
+        // clipTop/clipBottom (one past the last row) only let a shape skip rows.
+
+        // radius already clamped (0 gives a plain rect)
+        template <class Span>
+        void roundRectSpans(const Rect &r, int rad, int clipTop, int clipBottom, Span span)
+        {
+            for (int i = 0; i < rad; i++)
+            {
+                int inset = cornerInset(i, rad);
+                span(r.x + inset, r.y + i, r.w - 2 * inset);
+                span(r.x + inset, (int)r.bottom() - 1 - i, r.w - 2 * inset);
+            }
+            const int y0 = (int)imax(r.y + rad, clipTop);
+            const int y1 = (int)imin(r.bottom() - rad, clipBottom);
+            for (int y = y0; y < y1; y++)
+                span(r.x, y, r.w);
+        }
+
+        template <class Span>
+        void triangleSpans(int x0, int y0, int x1, int y1, int x2, int y2, int clipTop, int clipBottom, Span span)
+        {
+            // Sort the vertices by y: (x0,y0) top, (x2,y2) bottom.
+            if (y0 > y1)
+            {
+                int t = y0; y0 = y1; y1 = t;
+                t = x0; x0 = x1; x1 = t;
+            }
+            if (y1 > y2)
+            {
+                int t = y1; y1 = y2; y2 = t;
+                t = x1; x1 = x2; x2 = t;
+            }
+            if (y0 > y1)
+            {
+                int t = y0; y0 = y1; y1 = t;
+                t = x0; x0 = x1; x1 = t;
+            }
+            if (y0 == y2) // flat: a single line
+            {
+                int a = (int)imin(x0, imin(x1, x2));
+                int b = (int)imax(x0, imax(x1, x2));
+                span(a, y0, b - a + 1);
+                return;
+            }
+            int ys = (int)imax(y0, clipTop);
+            int ye = (int)imin(y2, clipBottom - 1);
+            for (int y = ys; y <= ye; y++)
+            {
+                int xa = x0 + (int)((int32_t)(x2 - x0) * (y - y0) / (y2 - y0)); // long edge
+                int xb;                                                            // short edges
+                if (y < y1)
+                    xb = x0 + (int)((int32_t)(x1 - x0) * (y - y0) / (y1 - y0));
+                else if (y2 > y1)
+                    xb = x1 + (int)((int32_t)(x2 - x1) * (y - y1) / (y2 - y1));
+                else
+                    xb = x1;
+                if (xa > xb)
+                {
+                    int t = xa; xa = xb; xb = t;
+                }
+                span(xa, y, xb - xa + 1);
+            }
+        }
+
+        template <class Span>
+        void circleSpans(int cx, int cy, int radius, Span span)
+        {
+            if (radius < 0)
+                return;
+            int r2 = radius * radius + radius; // + r rounds the edge so small circles look round
+            int x = radius;
+            for (int dy = 0; dy <= radius; dy++)
+            {
+                while (x > 0 && x * x + dy * dy > r2)
+                    x--;
+                span(cx - x, cy + dy, 2 * x + 1);
+                if (dy)
+                    span(cx - x, cy - dy, 2 * x + 1);
+            }
+        }
+
+        template <class Span>
+        void quarterCircleSpans(int cx, int cy, int radius, uint8_t quarters, Span span)
+        {
+            if (radius < 0 || !(quarters & quarter::All))
+                return;
+            // circleSpans' rows, each split at the centre column
+            int r2 = radius * radius + radius;
+            int x = radius;
+            for (int dy = 0; dy <= radius; dy++)
+            {
+                while (x > 0 && x * x + dy * dy > r2)
+                    x--;
+                if (quarters & quarter::TopLeft)
+                    span(cx - x, cy - dy, x + 1);
+                if (quarters & quarter::TopRight)
+                    span(cx, cy - dy, x + 1);
+                if (quarters & quarter::BottomLeft)
+                    span(cx - x, cy + dy, x + 1);
+                if (quarters & quarter::BottomRight)
+                    span(cx, cy + dy, x + 1);
+            }
+        }
+
+        template <class Span>
+        void ellipseSpans(int cx, int cy, int rx, int ry, Span span)
+        {
+            if (rx < 0 || ry < 0)
+                return;
+            EllipseRows rows(rx, ry);
+            for (int dy = 0; dy <= ry; dy++)
+            {
+                int x = rows.halfWidth(dy);
+                span(cx - x, cy + dy, 2 * x + 1);
+                if (dy)
+                    span(cx - x, cy - dy, 2 * x + 1);
+            }
+        }
+
+        // The polygon's interior (n >= 3): pixels whose centre lies strictly between
+        // an entering and a leaving crossing. The outline is drawn separately.
+        template <class Span>
+        void polygonSpans(const Point *pts, int n, FillRule rule, int clipTop, int clipBottom, Span span)
+        {
+            int top = pts[0].y, bottom = pts[0].y;
+            for (int i = 1; i < n; i++)
+            {
+                top = (int)imin(top, pts[i].y);
+                bottom = (int)imax(bottom, pts[i].y);
+            }
+            const int y0 = (int)imax(top, clipTop);
+            const int y1 = (int)imin(bottom, clipBottom - 1);
+            const bool nonZero = rule == FillRule::NonZero;
+
+            for (int y = y0; y <= y1; y++)
+            {
+                // Walk this row's crossings left to right without storing them: each
+                // pass picks the next one after `prev`. Spans run between the
+                // crossing that enters the shape and the one that leaves it.
+                Crossing prev{0, 1, 0, 0}, start{0, 1, 0, 0};
+                bool havePrev = false;
+                int wind = 0;
+                for (;;)
+                {
+                    Crossing best{0, 1, 0, 0}, cr;
+                    bool found = false;
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (!crossingAt(pts, n, i, y, cr) || (havePrev && !before(prev, cr)))
+                            continue;
+                        if (!found || before(cr, best))
+                        {
+                            best = cr;
+                            found = true;
+                        }
+                    }
+                    if (!found)
+                        break;
+
+                    const bool wasIn = nonZero ? wind != 0 : (wind & 1);
+                    wind += nonZero ? best.dir : 1;
+                    const bool isIn = nonZero ? wind != 0 : (wind & 1);
+                    if (!wasIn && isIn)
+                    {
+                        start = best;
+                    }
+                    else if (wasIn && !isIn)
+                    {
+                        // Crossings lie between int16 vertices, so these fit an int.
+                        const int xl = (int)ceilDiv(start.num, start.den);
+                        const int xr = (int)floorDiv(best.num, best.den);
+                        if (xr >= xl)
+                            span(xl, y, xr - xl + 1);
+                    }
+                    prev = best;
+                    havePrev = true;
+                }
+            }
+        }
+
+        // Each polygon edge as line(a, b); one point is a zero-length line, two
+        // points one line (not there and back).
+        template <class Line>
+        void polygonEdges(const Point *pts, int n, Line line)
+        {
+            if (n == 1)
+            {
+                line(pts[0], pts[0]);
+                return;
+            }
+            const int edges = n == 2 ? 1 : n;
+            for (int i = 0; i < edges; i++)
+                line(pts[i], pts[i + 1 < n ? i + 1 : 0]);
+        }
+
+        // Bresenham: every pixel of the line from (x0,y0) to (x1,y1), ends included.
+        template <class Plot>
+        void lineWalk(int x0, int y0, int x1, int y1, Plot plot)
+        {
+            int dx = x1 > x0 ? x1 - x0 : x0 - x1;
+            int dy = y1 > y0 ? y1 - y0 : y0 - y1;
+            int sx = x0 < x1 ? 1 : -1;
+            int sy = y0 < y1 ? 1 : -1;
+            int err = dx - dy;
+            for (;;)
+            {
+                plot(x0, y0);
+                if (x0 == x1 && y0 == y1)
+                    break;
+                int e2 = 2 * err;
+                if (e2 > -dy)
+                {
+                    err -= dy;
+                    x0 += sx;
+                }
+                if (e2 < dx)
+                {
+                    err += dx;
+                    y0 += sy;
+                }
+            }
+        }
+
+        // ---- Gradients -----------------------------------------------------
+        // A pixel's step along a gradient is an index 0..255; the stops sit at
+        // indices too. Linear: round(255 * projection / length^2), exactly.
+        // Radial: round(255 * distance / radius), half up, decided by comparing
+        // squares so there is no sqrt per pixel.
+
+        // floor(sqrt(v))
+        uint32_t isqrt64(uint64_t v)
+        {
+            uint64_t r = 0, bit = (uint64_t)1 << 62;
+            while (bit > v)
+                bit >>= 2;
+            while (bit)
+            {
+                if (v >= r + bit)
+                {
+                    v -= r + bit;
+                    r = (r >> 1) + bit;
+                }
+                else
+                {
+                    r >>= 1;
+                }
+                bit >>= 2;
+            }
+            return (uint32_t)r;
+        }
+
+        // The box x0..x1, y0..y1 (inclusive) misses the clip entirely.
+        bool boxMisses(const Rect &clip, int32_t x0, int32_t y0, int32_t x1, int32_t y1)
+        {
+            return x1 < clip.x || y1 < clip.y || x0 >= clip.right() || y0 >= clip.bottom();
+        }
+
+        bool polygonMisses(const Rect &clip, const Point *pts, int n)
+        {
+            int32_t x0 = pts[0].x, y0 = pts[0].y, x1 = x0, y1 = y0;
+            for (int i = 1; i < n; i++)
+            {
+                x0 = imin(x0, pts[i].x);
+                x1 = imax(x1, pts[i].x);
+                y0 = imin(y0, pts[i].y);
+                y1 = imax(y1, pts[i].y);
+            }
+            return boxMisses(clip, x0, y0, x1, y1);
+        }
+
+        int clampIndex(int64_t i) { return i < 0 ? 0 : i > 255 ? 255 : (int)i; }
+
+        // Moves `i` to the radial index for squared distance d2: the count of
+        // k in 1..255 with 510 * d >= (2k - 1) * r, i.e. 260100 * d2 >= ((2k-1) r)^2.
+        // Exact from any start; cheap when the start is close.
+        int radialFix(int i, int64_t d2, int32_t r)
+        {
+            const int64_t D = 260100 * d2;
+            while (i < 255 && D >= (int64_t)(2 * i + 1) * r * ((int64_t)(2 * i + 1) * r))
+                i++;
+            while (i > 0 && D < (int64_t)(2 * i - 1) * r * ((int64_t)(2 * i - 1) * r))
+                i--;
+            return i;
+        }
+
+        int radialStart(int64_t d2, int32_t r) { return radialFix(clampIndex((int64_t)isqrt64((uint64_t)d2) * 255 / r), d2, r); }
+
+        int gradientIndex(const Gradient &g, int x, int y)
+        {
+            if (g.kind == Gradient::Kind::Radial)
+            {
+                if (g.radius <= 0)
+                    return 255;
+                const int64_t dx = x - g.p0.x, dy = y - g.p0.y;
+                return radialStart(dx * dx + dy * dy, g.radius);
+            }
+            const int64_t dx = (int64_t)g.p1.x - g.p0.x, dy = (int64_t)g.p1.y - g.p0.y;
+            const int64_t len2 = dx * dx + dy * dy;
+            if (len2 == 0)
+                return 0;
+            const int64_t num = (x - g.p0.x) * dx + (y - g.p0.y) * dy;
+            return clampIndex(floorDiv(510 * num + len2, 2 * len2));
+        }
+
+        // Colour at index i: interpolated between the stops either side of it.
+        color_t gradientColor(const Gradient &g, int i)
+        {
+            if (g.count == 0)
+                return 0;
+            if (i <= g.pos[0])
+                return g.colors[0];
+            int k = 0; // last stop at or before i
+            while (k + 1 < g.count && g.pos[k + 1] <= i)
+                k++;
+            if (k + 1 >= g.count)
+                return g.colors[k];
+            return lerp565(g.colors[k], g.colors[k + 1], i - g.pos[k], g.pos[k + 1] - g.pos[k]);
+        }
     }
+
+    // ------------------------------------------------------------------
+    // Gradient
+    // ------------------------------------------------------------------
+    Gradient Gradient::linear(Point from, Point to, color_t c0, color_t c1)
+    {
+        Gradient g;
+        g.kind = Kind::Linear;
+        g.p0 = from;
+        g.p1 = to;
+        g.count = 2;
+        g.pos[0] = 0;
+        g.pos[1] = 255;
+        g.colors[0] = c0;
+        g.colors[1] = c1;
+        return g;
+    }
+
+    Gradient Gradient::radial(Point center, int radius, color_t inner, color_t outer)
+    {
+        Gradient g = linear(center, center, inner, outer);
+        g.kind = Kind::Radial;
+        g.radius = (int16_t)imax(0, imin(radius, 32767));
+        return g;
+    }
+
+    Gradient Gradient::horizontal(const Rect &r, color_t left, color_t right)
+    {
+        return linear(Point{r.x, r.y}, Point{(int16_t)(r.right() - 1), r.y}, left, right);
+    }
+
+    Gradient Gradient::vertical(const Rect &r, color_t top, color_t bottom)
+    {
+        return linear(Point{r.x, r.y}, Point{r.x, (int16_t)(r.bottom() - 1)}, top, bottom);
+    }
+
+    bool Gradient::addStop(uint8_t p, color_t c)
+    {
+        if (count >= MAX_STOPS)
+            return false;
+        int at = count;
+        while (at > 0 && pos[at - 1] > p)
+        {
+            pos[at] = pos[at - 1];
+            colors[at] = colors[at - 1];
+            at--;
+        }
+        pos[at] = p;
+        colors[at] = c;
+        count++;
+        return true;
+    }
+
+    color_t Gradient::at(int x, int y) const { return gradientColor(*this, gradientIndex(*this, x, y)); }
+
+    // The colours of all 256 steps, worked out once per fill, and the gradient's
+    // geometry in the form the span loop steps through.
+    struct Canvas::Shader
+    {
+        color_t lut[256];
+        bool radial;
+        int32_t x0, y0, r; // start or centre; radius
+        int64_t dx, dy, len2;
+
+        explicit Shader(const Gradient &g)
+            : radial(g.kind == Gradient::Kind::Radial), x0(g.p0.x), y0(g.p0.y), r(g.radius),
+              dx((int64_t)g.p1.x - g.p0.x), dy((int64_t)g.p1.y - g.p0.y), len2(dx * dx + dy * dy)
+        {
+            for (int i = 0; i < 256; i++)
+                lut[i] = gradientColor(g, i);
+        }
+
+        // n pixels of row y, from x rightwards, into p. Matches Gradient::at.
+        void run(color_t *p, int x, int y, int n) const
+        {
+            if (radial)
+            {
+                if (r <= 0)
+                {
+                    while (n-- > 0)
+                        *p++ = lut[255];
+                    return;
+                }
+                int64_t ex = x - x0, ey = y - y0;
+                int64_t d2 = ex * ex + ey * ey;
+                int i = radialStart(d2, r);
+                for (;;)
+                {
+                    *p++ = lut[i];
+                    if (--n <= 0)
+                        return;
+                    d2 += 2 * ex + 1; // (ex + 1)^2 - ex^2
+                    ex++;
+                    i = radialFix(i, d2, r);
+                }
+            }
+            if (len2 == 0 || dx == 0) // one colour along the row
+            {
+                const color_t c = len2 == 0 ? lut[0] : lut[clampIndex(floorDiv(510 * ((int64_t)(y - y0) * dy) + len2, 2 * len2))];
+                while (n-- > 0)
+                    *p++ = c;
+                return;
+            }
+            // index = floor(a / b) with a growing by 510 * dx per pixel: step the
+            // quotient and remainder instead of dividing.
+            const int64_t b = 2 * len2;
+            const int64_t a = 510 * ((x - x0) * dx + (y - y0) * dy) + len2;
+            int64_t q = floorDiv(a, b), rem = a - q * b;
+            const int64_t stepQ = floorDiv(510 * dx, b), stepR = 510 * dx - stepQ * b;
+            while (n-- > 0)
+            {
+                *p++ = lut[clampIndex(q)];
+                q += stepQ;
+                rem += stepR;
+                if (rem >= b)
+                {
+                    rem -= b;
+                    q++;
+                }
+            }
+        }
+    };
 
     Canvas Canvas::sub(const Rect &r) const
     {
@@ -178,28 +623,7 @@ namespace zgfx
             return;
         }
 
-        int dx = x1 > x0 ? x1 - x0 : x0 - x1;
-        int dy = y1 > y0 ? y1 - y0 : y0 - y1;
-        int sx = x0 < x1 ? 1 : -1;
-        int sy = y0 < y1 ? 1 : -1;
-        int err = dx - dy;
-        for (;;)
-        {
-            drawPixel(x0, y0, c);
-            if (x0 == x1 && y0 == y1)
-                break;
-            int e2 = 2 * err;
-            if (e2 > -dy)
-            {
-                err -= dy;
-                x0 += sx;
-            }
-            if (e2 < dx)
-            {
-                err += dx;
-                y0 += sy;
-            }
-        }
+        lineWalk(x0, y0, x1, y1, [&](int x, int y) { drawPixel(x, y, c); });
     }
 
     void Canvas::fillRect(const Rect &r, color_t c)
@@ -229,66 +653,18 @@ namespace zgfx
     // ------------------------------------------------------------------
     void Canvas::fillRoundRect(const Rect &r, int radius, color_t c)
     {
-        int rad = clampRadius(radius, r);
-        if (rad <= 0)
-        {
-            fillRect(r, c);
+        if (!_px)
             return;
-        }
-        for (int i = 0; i < rad; i++)
-        {
-            int inset = cornerInset(i, rad);
-            drawHLine(r.x + inset, r.y + i, r.w - 2 * inset, c);
-            drawHLine(r.x + inset, (int)r.bottom() - 1 - i, r.w - 2 * inset, c);
-        }
-        fillRect(Rect{r.x, (int16_t)(r.y + rad), r.w, (int16_t)(r.h - 2 * rad)}, c);
+        roundRectSpans(r, clampRadius(radius, r), _clip.y, (int)_clip.bottom(),
+                       [&](int x, int y, int w) { drawHLine(x, y, w, c); });
     }
 
     void Canvas::fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, color_t c)
     {
         if (!_px)
             return;
-        // Sort the vertices by y: (x0,y0) top, (x2,y2) bottom.
-        if (y0 > y1)
-        {
-            int t = y0; y0 = y1; y1 = t;
-            t = x0; x0 = x1; x1 = t;
-        }
-        if (y1 > y2)
-        {
-            int t = y1; y1 = y2; y2 = t;
-            t = x1; x1 = x2; x2 = t;
-        }
-        if (y0 > y1)
-        {
-            int t = y0; y0 = y1; y1 = t;
-            t = x0; x0 = x1; x1 = t;
-        }
-        if (y0 == y2) // flat: a single line
-        {
-            int a = (int)imin(x0, imin(x1, x2));
-            int b = (int)imax(x0, imax(x1, x2));
-            drawHLine(a, y0, b - a + 1, c);
-            return;
-        }
-        int ys = (int)imax(y0, _clip.y);
-        int ye = (int)imin(y2, _clip.bottom() - 1);
-        for (int y = ys; y <= ye; y++)
-        {
-            int xa = x0 + (int)((int32_t)(x2 - x0) * (y - y0) / (y2 - y0)); // long edge
-            int xb;                                                            // short edges
-            if (y < y1)
-                xb = x0 + (int)((int32_t)(x1 - x0) * (y - y0) / (y1 - y0));
-            else if (y2 > y1)
-                xb = x1 + (int)((int32_t)(x2 - x1) * (y - y1) / (y2 - y1));
-            else
-                xb = x1;
-            if (xa > xb)
-            {
-                int t = xa; xa = xb; xb = t;
-            }
-            drawHLine(xa, y, xb - xa + 1, c);
-        }
+        triangleSpans(x0, y0, x1, y1, x2, y2, _clip.y, (int)_clip.bottom(),
+                      [&](int x, int y, int w) { drawHLine(x, y, w, c); });
     }
 
     void Canvas::drawRoundRect(const Rect &r, int radius, color_t c)
@@ -324,18 +700,7 @@ namespace zgfx
 
     void Canvas::fillCircle(int cx, int cy, int radius, color_t c)
     {
-        if (radius < 0)
-            return;
-        int r2 = radius * radius + radius; // + r rounds the edge so small circles look round
-        int x = radius;
-        for (int dy = 0; dy <= radius; dy++)
-        {
-            while (x > 0 && x * x + dy * dy > r2)
-                x--;
-            drawHLine(cx - x, cy + dy, 2 * x + 1, c);
-            if (dy)
-                drawHLine(cx - x, cy - dy, 2 * x + 1, c);
-        }
+        circleSpans(cx, cy, radius, [&](int x, int y, int w) { drawHLine(x, y, w, c); });
     }
 
     void Canvas::drawCircle(int cx, int cy, int radius, color_t c)
@@ -377,85 +742,18 @@ namespace zgfx
     {
         if (!pts || n <= 0)
             return;
-        if (n == 1)
-        {
-            drawPixel(pts[0].x, pts[0].y, c);
-            return;
-        }
-        const int edges = n == 2 ? 1 : n; // two points: one line, not there and back
-        for (int i = 0; i < edges; i++)
-        {
-            const Point &a = pts[i];
-            const Point &b = pts[i + 1 < n ? i + 1 : 0];
-            drawLine(a.x, a.y, b.x, b.y, c);
-        }
+        polygonEdges(pts, n, [&](const Point &a, const Point &b) { drawLine(a.x, a.y, b.x, b.y, c); });
     }
 
     void Canvas::fillPolygon(const Point *pts, int n, color_t c, FillRule rule)
     {
         if (!_px || !pts || n <= 0)
             return;
+        // Rows come back inside the clip, with w > 0; hspan clips x.
         if (n >= 3)
-        {
-            int top = pts[0].y, bottom = pts[0].y;
-            for (int i = 1; i < n; i++)
-            {
-                top = (int)imin(top, pts[i].y);
-                bottom = (int)imax(bottom, pts[i].y);
-            }
-            const int y0 = (int)imax(top, _clip.y);
-            const int y1 = (int)imin(bottom, _clip.bottom() - 1);
-            const bool nonZero = rule == FillRule::NonZero;
-
-            for (int y = y0; y <= y1; y++)
-            {
-                // Walk this row's crossings left to right without storing them: each
-                // pass picks the next one after `prev`. Spans run between the
-                // crossing that enters the shape and the one that leaves it.
-                Crossing prev{0, 1, 0, 0}, start{0, 1, 0, 0};
-                bool havePrev = false;
-                int wind = 0;
-                for (;;)
-                {
-                    Crossing best{0, 1, 0, 0}, cr;
-                    bool found = false;
-                    for (int i = 0; i < n; i++)
-                    {
-                        if (!crossingAt(pts, n, i, y, cr) || (havePrev && !before(prev, cr)))
-                            continue;
-                        if (!found || before(cr, best))
-                        {
-                            best = cr;
-                            found = true;
-                        }
-                    }
-                    if (!found)
-                        break;
-
-                    const bool wasIn = nonZero ? wind != 0 : (wind & 1);
-                    wind += nonZero ? best.dir : 1;
-                    const bool isIn = nonZero ? wind != 0 : (wind & 1);
-                    if (!wasIn && isIn)
-                    {
-                        start = best;
-                    }
-                    else if (wasIn && !isIn)
-                    {
-                        // pixels whose centre lies between the two crossings; the
-                        // outline drawn below covers the edge pixels themselves.
-                        // Crossings lie between int16 vertices, so these fit an int;
-                        // hspan clips x.
-                        const int xl = (int)ceilDiv(start.num, start.den);
-                        const int xr = (int)floorDiv(best.num, best.den);
-                        if (xr >= xl)
-                            hspan(xl, y, xr - xl + 1, c);
-                    }
-                    prev = best;
-                    havePrev = true;
-                }
-            }
-        }
-        drawPolygon(pts, n, c);
+            polygonSpans(pts, n, rule, _clip.y, (int)_clip.bottom(),
+                         [&](int x, int y, int w) { hspan(x, y, w, c); });
+        drawPolygon(pts, n, c); // the edge pixels themselves
     }
 
     void Canvas::drawQuarterCircle(int cx, int cy, int radius, uint8_t quarters, color_t c)
@@ -501,38 +799,12 @@ namespace zgfx
 
     void Canvas::fillQuarterCircle(int cx, int cy, int radius, uint8_t quarters, color_t c)
     {
-        if (radius < 0 || !(quarters & quarter::All))
-            return;
-        // fillCircle's rows, each split at the centre column
-        int r2 = radius * radius + radius;
-        int x = radius;
-        for (int dy = 0; dy <= radius; dy++)
-        {
-            while (x > 0 && x * x + dy * dy > r2)
-                x--;
-            if (quarters & quarter::TopLeft)
-                drawHLine(cx - x, cy - dy, x + 1, c);
-            if (quarters & quarter::TopRight)
-                drawHLine(cx, cy - dy, x + 1, c);
-            if (quarters & quarter::BottomLeft)
-                drawHLine(cx - x, cy + dy, x + 1, c);
-            if (quarters & quarter::BottomRight)
-                drawHLine(cx, cy + dy, x + 1, c);
-        }
+        quarterCircleSpans(cx, cy, radius, quarters, [&](int x, int y, int w) { drawHLine(x, y, w, c); });
     }
 
     void Canvas::fillEllipse(int cx, int cy, int rx, int ry, color_t c)
     {
-        if (rx < 0 || ry < 0)
-            return;
-        EllipseRows rows(rx, ry);
-        for (int dy = 0; dy <= ry; dy++)
-        {
-            int x = rows.halfWidth(dy);
-            drawHLine(cx - x, cy + dy, 2 * x + 1, c);
-            if (dy)
-                drawHLine(cx - x, cy - dy, 2 * x + 1, c);
-        }
+        ellipseSpans(cx, cy, rx, ry, [&](int x, int y, int w) { drawHLine(x, y, w, c); });
     }
 
     void Canvas::drawEllipse(int cx, int cy, int rx, int ry, color_t c)
@@ -575,6 +847,89 @@ namespace zgfx
             return;
         for (int y = v.y; y < v.bottom(); y++)
             hspan(v.x, y, v.w, lerp565(top, bottom, y - r.y, r.h - 1));
+    }
+
+    // ------------------------------------------------------------------
+    // Gradient fills: the solid fills' spans, coloured by a Shader. Building the
+    // Shader (its 256-colour table) costs more than a small shape, so each fill
+    // first checks that its bounding box touches the clip -- with strip rendering
+    // most shapes miss most strips.
+    // ------------------------------------------------------------------
+    void Canvas::shadeSpan(int x, int y, int w, const Shader &s)
+    {
+        if (!_px || w <= 0 || y < _clip.y || y >= _clip.bottom())
+            return;
+        int32_t x0 = imax(x, _clip.x);
+        int32_t x1 = imin((int32_t)x + w, _clip.right());
+        if (x1 > x0)
+            s.run(_px + (int32_t)y * _stride + x0, (int)x0, y, (int)(x1 - x0));
+    }
+
+    void Canvas::fillRect(const Rect &r, const Gradient &g)
+    {
+        Rect v = r.intersect(_clip);
+        if (!_px || v.empty())
+            return;
+        const Shader s(g);
+        for (int y = v.y; y < v.bottom(); y++)
+            shadeSpan(v.x, y, v.w, s);
+    }
+
+    void Canvas::fillRoundRect(const Rect &r, int radius, const Gradient &g)
+    {
+        if (!_px || !r.intersects(_clip))
+            return;
+        const Shader s(g);
+        roundRectSpans(r, clampRadius(radius, r), _clip.y, (int)_clip.bottom(),
+                       [&](int x, int y, int w) { shadeSpan(x, y, w, s); });
+    }
+
+    void Canvas::fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, const Gradient &g)
+    {
+        if (!_px || boxMisses(_clip, imin(x0, imin(x1, x2)), imin(y0, imin(y1, y2)),
+                              imax(x0, imax(x1, x2)), imax(y0, imax(y1, y2))))
+            return;
+        const Shader s(g);
+        triangleSpans(x0, y0, x1, y1, x2, y2, _clip.y, (int)_clip.bottom(),
+                      [&](int x, int y, int w) { shadeSpan(x, y, w, s); });
+    }
+
+    void Canvas::fillPolygon(const Point *pts, int n, const Gradient &g, FillRule rule)
+    {
+        if (!_px || !pts || n <= 0 || polygonMisses(_clip, pts, n))
+            return;
+        const Shader s(g);
+        if (n >= 3)
+            polygonSpans(pts, n, rule, _clip.y, (int)_clip.bottom(),
+                         [&](int x, int y, int w) { shadeSpan(x, y, w, s); });
+        polygonEdges(pts, n, [&](const Point &a, const Point &b) {
+            lineWalk(a.x, a.y, b.x, b.y, [&](int x, int y) { shadeSpan(x, y, 1, s); });
+        });
+    }
+
+    void Canvas::fillCircle(int cx, int cy, int radius, const Gradient &g)
+    {
+        if (!_px || radius < 0 || boxMisses(_clip, cx - radius, cy - radius, cx + radius, cy + radius))
+            return;
+        const Shader s(g);
+        circleSpans(cx, cy, radius, [&](int x, int y, int w) { shadeSpan(x, y, w, s); });
+    }
+
+    void Canvas::fillQuarterCircle(int cx, int cy, int radius, uint8_t quarters, const Gradient &g)
+    {
+        if (!_px || radius < 0 || !(quarters & quarter::All) ||
+            boxMisses(_clip, cx - radius, cy - radius, cx + radius, cy + radius))
+            return;
+        const Shader s(g);
+        quarterCircleSpans(cx, cy, radius, quarters, [&](int x, int y, int w) { shadeSpan(x, y, w, s); });
+    }
+
+    void Canvas::fillEllipse(int cx, int cy, int rx, int ry, const Gradient &g)
+    {
+        if (!_px || rx < 0 || ry < 0 || boxMisses(_clip, cx - rx, cy - ry, cx + rx, cy + ry))
+            return;
+        const Shader s(g);
+        ellipseSpans(cx, cy, rx, ry, [&](int x, int y, int w) { shadeSpan(x, y, w, s); });
     }
 
     // ------------------------------------------------------------------

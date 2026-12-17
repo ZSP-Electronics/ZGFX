@@ -182,7 +182,8 @@ private:
 };
 
 // A strip of the shapes that mirror TFT_eSPI's extras: gradients, ellipses,
-// quarter circles, a triangle outline, a 1-bit bitmap, a polygon and aligned text.
+// quarter circles, a triangle outline, a 1-bit bitmap, a polygon and aligned text,
+// with gradient fills on the bar, the ellipse and the star.
 
 // 8x8 heart, MSB = leftmost pixel (drawBitmap format)
 static const uint8_t HEART[] = {0x66, 0xFF, 0xFF, 0xFF, 0x7E, 0x3C, 0x18, 0x00};
@@ -201,10 +202,17 @@ public:
         c.fillRectVGradient(_bounds, rgb(30, 30, 60), rgb(5, 5, 10));
         c.drawRect(_bounds, colors::Gray);
 
-        c.fillRectHGradient(Rect{(int16_t)(x + 4), (int16_t)(y + 4), 60, 10}, colors::Red, colors::Blue);
+        // a rounded bar with a four-colour Gradient fitted to it
+        const Rect bar{(int16_t)(x + 4), (int16_t)(y + 4), 60, 10};
+        Gradient rainbow = Gradient::horizontal(bar, colors::Red, colors::Blue);
+        rainbow.addStop(85, colors::Yellow);
+        rainbow.addStop(170, colors::Green);
+        c.fillRoundRect(bar, 4, rainbow);
         c.drawTextAligned(x + 34, y + h - 4, Datum::BottomCenter, "gradient", colors::White);
 
-        c.fillEllipse(x + 90, y + h / 2, 20, 9, rgb(0, 120, 60));
+        // radial gradient, lit from up and to the left of centre
+        c.fillEllipse(x + 90, y + h / 2, 20, 9,
+                      Gradient::radial(Point{(int16_t)(x + 84), (int16_t)(y + h / 2 - 4)}, 24, rgb(160, 255, 190), rgb(0, 60, 30)));
         c.drawEllipse(x + 90, y + h / 2, 20, 9, colors::Green);
 
         c.fillQuarterCircle(x + 130, y + h / 2, 12, quarter::TopLeft | quarter::BottomRight, colors::Yellow);
@@ -224,7 +232,8 @@ public:
             {(int16_t)(sx + 14), (int16_t)(sy - 5)},
             {(int16_t)(sx - 9), (int16_t)(sy + 12)},
         };
-        c.fillPolygon(star, 5, rgb(255, 160, 0));
+        c.fillPolygon(star, 5, Gradient::linear(Point{(int16_t)sx, (int16_t)(sy - 15)}, Point{(int16_t)sx, (int16_t)(sy + 12)},
+                                                colors::Yellow, rgb(255, 80, 0)));
         c.drawPolygon(star, 5, colors::White);
 
         c.drawTextAligned(x + _bounds.w - 6, y + h / 2, Datum::MiddleRight, "right\naligned", colors::LightGray);

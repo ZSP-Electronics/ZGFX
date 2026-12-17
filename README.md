@@ -51,6 +51,38 @@ Everything is clipped to the canvas and to `setClip()`, so callers never bounds-
 | Images | `blit`, `blitKeyed` (transparent colour), `blitPixels`, `drawBitmap` / `drawXBitmap` (1-bit, MSB / LSB first, optional background) |
 | Text | `drawText`, `drawTextOpaque`, `drawTextAligned` / `drawTextAlignedOpaque` (`Datum::MiddleCenter`, ...), `textWidth`, `textHeight`, `lineHeight` |
 | Clipping | `setClip`, `resetClip`, `sub` |
+| Gradients | `Gradient::linear`, `radial`, `horizontal`, `vertical`, `addStop`; pass one in place of the colour to `fillRect`, `fillRoundRect`, `fillTriangle`, `fillPolygon`, `fillCircle`, `fillQuarterCircle`, `fillEllipse` |
+
+### Gradient fills
+
+A `Gradient` takes the place of the colour in any fill call. It covers the same pixels as
+the solid fill, and its positions are canvas pixels:
+
+```cpp
+using namespace zgfx;
+
+Rect btn{20, 40, 120, 32};
+fb.fillRoundRect(btn, 6, Gradient::vertical(btn, rgb(80, 140, 255), rgb(20, 40, 160)));
+
+// linear: any direction, from one point to another; the ends' colours hold beyond them
+fb.fillTriangle(10, 90, 60, 10, 110, 90, Gradient::linear({10, 10}, {110, 90}, colors::Cyan, colors::Magenta));
+
+// radial: centre colour out to the radius, the outer colour beyond it
+fb.fillCircle(200, 100, 30, Gradient::radial({192, 92}, 38, colors::White, colors::DarkGray));
+
+// up to 6 stops, at 0..255 along the gradient
+Gradient heat = Gradient::horizontal({10, 200, 300, 12}, colors::Blue, colors::Red);
+heat.addStop(85, colors::Green);
+heat.addStop(170, colors::Yellow);
+fb.fillRect({10, 200, 300, 12}, heat);
+```
+
+Because positions are absolute, one gradient used for several shapes colours them as one
+surface. For example, bars in a chart all share one colour scale by height. Each pixel
+takes one of 256 steps interpolated per RGB565 channel, and the stops' own colours are
+exact. A fill builds a 256-colour table (512 bytes of stack) once per call, and skips
+that if the shape is outside the clip. After that, a linear gradient costs a few adds per
+pixel and a radial one a few multiplies.
 
 ## Fonts
 

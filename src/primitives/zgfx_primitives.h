@@ -40,6 +40,50 @@ namespace zgfx
         BottomRight
     };
 
+    // A colour that varies across the canvas, for the fill calls that take one
+    // instead of a color_t. Positions are canvas pixels (the same coordinates the
+    // shape is drawn in), so one gradient can run across several shapes as if they
+    // were one surface; the rect helpers fit it to a single shape instead.
+    //
+    // Linear: colour runs from p0 (first stop) to p1 (last stop) along the line
+    // between them, constant at right angles to it, and holds the end colours
+    // beyond either end. Radial: from `center` (first stop) out to `radius` (last
+    // stop), holding the last colour past the radius.
+    //
+    // Stops sit at 0..255 along the gradient; the factories put the two colours at
+    // 0 and 255, addStop() adds ones in between. Each pixel picks one of 256 steps,
+    // interpolated per RGB565 channel, so the stops' own colours come out exactly.
+    struct Gradient
+    {
+        static constexpr uint8_t MAX_STOPS = 6;
+        enum class Kind : uint8_t
+        {
+            Linear,
+            Radial
+        };
+
+        Kind kind = Kind::Linear;
+        Point p0 = {0, 0};   // Linear: start. Radial: centre.
+        Point p1 = {0, 0};   // Linear: end. Unused by Radial.
+        int16_t radius = 0;  // Radial only
+        uint8_t count = 0;   // stops in use
+        uint8_t pos[MAX_STOPS] = {};
+        color_t colors[MAX_STOPS] = {};
+
+        static Gradient linear(Point from, Point to, color_t c0, color_t c1);
+        static Gradient radial(Point center, int radius, color_t inner, color_t outer);
+        // Fitted to r: left column to right column, or top row to bottom row.
+        static Gradient horizontal(const Rect &r, color_t left, color_t right);
+        static Gradient vertical(const Rect &r, color_t top, color_t bottom);
+
+        // Adds a stop at pos (0..255), after any already there (two stops at the
+        // same pos make a hard edge). False if all MAX_STOPS are used.
+        bool addStop(uint8_t pos, color_t c);
+
+        // The colour the fills give pixel (x, y).
+        color_t at(int x, int y) const;
+    };
+
     // A non-owning view of a pixel buffer. Point it at a frame buffer, a widget's
     // cached sprite, or a small tile in internal RAM -- the drawing code is the same.
     //
@@ -124,6 +168,16 @@ namespace zgfx
         void fillRectHGradient(const Rect &r, color_t left, color_t right);
         void fillRectVGradient(const Rect &r, color_t top, color_t bottom);
 
+        // Gradient fills: the same pixels as the color_t versions above, each
+        // coloured by g.at(x, y). fillPolygon's outline is shaded too.
+        void fillRect(const Rect &r, const Gradient &g);
+        void fillRoundRect(const Rect &r, int radius, const Gradient &g);
+        void fillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, const Gradient &g);
+        void fillPolygon(const Point *pts, int n, const Gradient &g, FillRule rule = FillRule::NonZero);
+        void fillCircle(int cx, int cy, int radius, const Gradient &g);
+        void fillQuarterCircle(int cx, int cy, int radius, uint8_t quarters, const Gradient &g);
+        void fillEllipse(int cx, int cy, int rx, int ry, const Gradient &g);
+
         // ---- 1-bit bitmaps ------------------------------------------------
         // w x h pixels, each row padded to a whole byte. Set bits draw fg; clear bits
         // are left alone, or drawn bg in the overloads that take one.
@@ -176,6 +230,8 @@ namespace zgfx
         Rect _clip = {0, 0, 0, 0};
 
         void hspan(int x, int y, int w, color_t c); // already-valid y, clips x
+        struct Shader;                               // a Gradient made ready to draw (in the .cpp)
+        void shadeSpan(int x, int y, int w, const Shader &s); // clips x and y
         void blitRaw(const color_t *src, int32_t srcStride, int16_t srcW, int16_t srcH,
                      const Rect &srcRect, Point dst, bool keyed, color_t key);
         // hAlign: 0 = lines start at x, 1 = centred on x, 2 = end at x
